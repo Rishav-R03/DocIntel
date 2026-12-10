@@ -1,8 +1,8 @@
-"""SQS publisher for job messages."""
+"""SQS publishers: job submissions and audit replays."""
 
 from typing import Any
 
-from docintel.domain.messages import JobSubmitted
+from docintel.domain.messages import AuditReplay, JobSubmitted
 
 
 class JobQueue:
@@ -23,3 +23,22 @@ class JobQueue:
         )
         message_id: str = response["MessageId"]
         return message_id
+
+
+class AuditReplayQueue:
+    """Optional: without a queue URL, publishing reports failure and callers fall back to the
+    structured ``audit_fallback`` log line."""
+
+    def __init__(self, sqs: Any, queue_url: str | None) -> None:
+        self._sqs = sqs
+        self._queue_url = queue_url
+
+    async def publish(self, bundle: AuditReplay) -> bool:
+        if not self._queue_url:
+            return False
+        await self._sqs.send_message(
+            QueueUrl=self._queue_url,
+            MessageBody=bundle.model_dump_json(),
+            MessageAttributes={"type": {"DataType": "String", "StringValue": bundle.type}},
+        )
+        return True

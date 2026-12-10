@@ -115,13 +115,16 @@ class Aws:
     bucket: str
     queue_url: str
     kms_key_id: str
+    replay_queue_url: str = ""
 
     def objects(self) -> list[str]:
         return [o["Key"] for o in self.s3.list_objects_v2(Bucket=self.bucket).get("Contents", [])]
 
-    def messages(self) -> list[dict[str, Any]]:
+    def messages(self, queue_url: str | None = None) -> list[dict[str, Any]]:
         response = self.sqs.receive_message(
-            QueueUrl=self.queue_url, MaxNumberOfMessages=10, MessageAttributeNames=["All"]
+            QueueUrl=queue_url or self.queue_url,
+            MaxNumberOfMessages=10,
+            MessageAttributeNames=["All"],
         )
         return list(response.get("Messages", []))
 
@@ -140,6 +143,7 @@ def aws(moto_endpoint: str) -> Aws:
         bucket=bucket,
         queue_url=sqs.create_queue(QueueName=f"jobs-{suffix}")["QueueUrl"],
         kms_key_id=kms.create_key()["KeyMetadata"]["KeyId"],
+        replay_queue_url=sqs.create_queue(QueueName=f"replay-{suffix}")["QueueUrl"],
     )
 
 
@@ -153,6 +157,7 @@ def app_settings(db: Settings, aws: Aws, **overrides: Any) -> Settings:
         "s3_bucket": aws.bucket,
         "s3_kms_key_id": aws.kms_key_id,
         "sqs_jobs_url": aws.queue_url,
+        "sqs_audit_replay_url": aws.replay_queue_url,
         "max_pages": 50,
     }
     return make_settings(**{**values, **overrides})

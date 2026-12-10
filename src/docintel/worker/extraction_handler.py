@@ -24,6 +24,7 @@ import structlog
 from botocore.exceptions import ClientError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from docintel.aws import AWS_ERRORS
 from docintel.domain.errors import (
     DependencyUnavailableError,
     DocIntelError,
@@ -32,16 +33,21 @@ from docintel.domain.errors import (
     UpstreamUnavailableError,
 )
 from docintel.domain.job import EventStage, JobStatus
-from docintel.domain.messages import JobSubmitted
-from docintel.extraction.pipeline import Attempt, ExtractionOutcome, ExtractionPipeline
-from docintel.ingestion.service import AWS_ERRORS
+from docintel.domain.messages import AuditReplay, JobSubmitted
+from docintel.extraction.envelope import ResultEnvelope, save_envelope
+from docintel.extraction.pipeline import Attempt, ExtractionPipeline
 from docintel.ingestion.staging import DocumentStore
+from docintel.messaging import AuditReplayQueue
 from docintel.persistence.errors import database_errors_as_unavailable
 from docintel.persistence.events import notify_job_event
-from docintel.persistence.models import Job
-from docintel.persistence.records import audit_row, result_row
+from docintel.persistence.models import ExtractionResult, Job
+from docintel.persistence.replay import (
+    attempt_record,
+    hand_off_for_replay,
+    insert_attempts_idempotently,
+    result_values,
+)
 from docintel.persistence.repositories import (
-    AuditRepository,
     EventRepository,
     JobRepository,
     ResultRepository,
@@ -77,8 +83,10 @@ class ExtractionHandler:
         session_factory: async_sessionmaker[AsyncSession],
         store: DocumentStore,
         pipeline: ExtractionPipeline | None,
+        replay: AuditReplayQueue | None = None,
     ) -> None:
         self._settings = settings
+        self._replay = replay or AuditReplayQueue(None, None)
         self._session_factory = session_factory
         self._store = store
         self._pipeline = pipeline
@@ -92,6 +100,14 @@ class ExtractionHandler:
             job = await self._claim(submitted.job_id, receive_count)
             if job is None:
                 log.info("job_not_claimable")  # duplicate delivery or already terminal: ack
+                return
+            # A previous run may have finished extracting but failed to persist (ADR-05): its
+            # result is in S3, so persist that instead of paying for the model call again.
+            recovered = await self._saved_result(job)
+            if recovered is not None:
+                log.info("result_recovered_from_copy")
+                await self._persist_completion(job, [], recovered)
+                await self._discard_source(job)
                 return
             final_attempt = receive_count >= self._settings.worker_max_receives
             attempts: list[Attempt] = []
@@ -116,7 +132,9 @@ class ExtractionHandler:
                         exc.code.value, delay_s=retry_delay_s(receive_count)
                     ) from exc
                 return
-            await self._record_success(job, attempts, outcome)
+            envelope = ResultEnvelope.build(job, outcome, completed_at=_now())
+            await save_envelope(self._store, envelope)  # before the database write
+            await self._persist_completion(job, attempts, envelope)
             await self._discard_source(job)
             log.info(
                 "async_extraction_completed",
@@ -167,10 +185,18 @@ class ExtractionHandler:
         except AWS_ERRORS as exc:
             raise DependencyUnavailableError("Document storage is unavailable.") from exc
 
-    async def _record_success(
-        self, job: Job, attempts: list[Attempt], outcome: ExtractionOutcome
+    async def _saved_result(self, job: Job) -> ResultEnvelope | None:
+        try:
+            raw = await self._store.get_result(job.id)
+        except AWS_ERRORS:
+            log.warning("result_copy_lookup_failed", exc_info=True)  # extract again: safe, costs
+            return None
+        return ResultEnvelope.model_validate_json(raw) if raw is not None else None
+
+    async def _persist_completion(
+        self, job: Job, attempts: list[Attempt], envelope: ResultEnvelope
     ) -> None:
-        now = _now()
+        now = envelope.completed_at
         try:
             with database_errors_as_unavailable():
                 async with self._session_factory() as session, session.begin():
@@ -185,20 +211,24 @@ class ExtractionHandler:
                         completed_at=now,
                         duration_ms=_duration_ms(job, now),
                     )
-                    ResultRepository(session).add(result_row(job, outcome))
-                    AuditRepository(session).add_all([audit_row(job.id, a) for a in attempts])
+                    ResultRepository(session).add(ExtractionResult(**result_values(envelope)))
+                    # Idempotent: a replay may already have written some of these attempts.
+                    await insert_attempts_idempotently(
+                        session, job.id, [attempt_record(a) for a in attempts]
+                    )
                     await self._event(session, job.id, EventStage.VALIDATED, now)
                     await self._event(
                         session,
                         job.id,
                         EventStage.COMPLETED,
                         now,
-                        {"document_validity_score": outcome.validity.adjusted},
+                        {"document_validity_score": envelope.document_validity_score},
                     )
         except DependencyUnavailableError as exc:
-            # Result not saved: let the message come back. The job stays PROCESSING and the
-            # redelivery reclaims it (re-extraction costs tokens; Phase 5 adds an S3 result copy).
+            # The job stays PROCESSING; the redelivery reclaims it and persists from the S3 copy
+            # (no second model call). The attempts go to the replay queue now.
             log.error("result_persist_failed", exc_info=True)
+            await self._replay_attempts(job, attempts)
             raise RetryLaterError("database unavailable", delay_s=retry_delay_s(1)) from exc
 
     async def _record_failure(
@@ -246,9 +276,12 @@ class ExtractionHandler:
                             now,
                             {"error_code": error.code.value},
                         )
-                    AuditRepository(session).add_all([audit_row(job.id, a) for a in attempts])
+                    await insert_attempts_idempotently(
+                        session, job.id, [attempt_record(a) for a in attempts]
+                    )
         except DependencyUnavailableError as exc:
             log.error("failure_persist_failed", exc_info=True)
+            await self._replay_attempts(job, attempts)
             raise RetryLaterError(
                 "database unavailable", delay_s=retry_delay_s(receive_count)
             ) from exc
@@ -258,6 +291,13 @@ class ExtractionHandler:
             will_retry=retry,
             receive_count=receive_count,
         )
+
+    async def _replay_attempts(self, job: Job, attempts: list[Attempt]) -> None:
+        if attempts:  # the job row exists; only the audit trail needs a later write
+            await hand_off_for_replay(
+                self._replay,
+                AuditReplay(job_id=job.id, attempts=[attempt_record(a) for a in attempts]),
+            )
 
     async def _discard_source(self, job: Job) -> None:
         try:

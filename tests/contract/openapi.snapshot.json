@@ -197,8 +197,15 @@
       "JobStatusResponse": {
         "properties": {
           "attempt_count": {
-            "title": "Attempt Count",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Count"
           },
           "completed_at": {
             "anyOf": [

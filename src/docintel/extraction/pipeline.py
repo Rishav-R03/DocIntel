@@ -13,6 +13,7 @@ Recovery policy per attempt outcome (implementation.md §4.7.4):
 """
 
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,12 +30,14 @@ from docintel.domain.errors import (
     SchemaValidationFailedError,
     UpstreamUnavailableError,
 )
+from docintel.domain.ids import uuid7
 from docintel.extraction.confidence import ValidityScore, score
 from docintel.extraction.gemini_client import GeminiCallError, GeminiClient, GeminiResponse
 from docintel.extraction.model_profiles import thinking_level_for
 from docintel.extraction.pricing import UnknownModelPriceError, cost_usd
 from docintel.extraction.prompts import SYSTEM_INSTRUCTION, prompt_version, repair_prompt
 from docintel.extraction.resilience import DeadlineExceededError, RetryPolicy, with_retries
+from docintel.metrics import emit_model_attempt
 from docintel.schemas.common import Extracted, ExtractionWarning
 from docintel.schemas.registry import SchemaSpec
 
@@ -54,6 +57,8 @@ class Attempt:
     latency_ms: int
     outcome: str  # SUCCESS | RETRYABLE_ERROR | FATAL_ERROR | INVALID_OUTPUT | INCOMPLETE
     at: datetime
+    # Stable id for idempotent audit replay: `attempt` restarts at 1 on each worker retry.
+    attempt_id: uuid.UUID = field(default_factory=uuid7)
     input_tokens: int | None = None
     output_tokens: int | None = None
     thought_tokens: int | None = None
@@ -155,26 +160,26 @@ class ExtractionPipeline:
                 document, mime_type, spec, prompt, max_tokens, version, deadline, attempts, active
             )
             if response.status == "incomplete":
-                self._record(attempts, response, version, "INCOMPLETE")
+                self._record(attempts, response, version, "INCOMPLETE", spec.schema_id)
                 if not extended and max_tokens < MAX_OUTPUT_TOKENS_CAP:
                     max_tokens, extended = min(max_tokens * 2, MAX_OUTPUT_TOKENS_CAP), True
                     continue
                 raise OutputTruncatedError("The model ran out of output tokens.")
             if response.status != "completed":
-                self._record(attempts, response, version, "FATAL_ERROR")
+                self._record(attempts, response, version, "FATAL_ERROR", spec.schema_id)
                 detail = "; ".join(response.error_messages) or f"status {response.status!r}"
                 raise ExtractionFailedError(f"The model did not complete: {detail[:300]}")
             try:
                 wire = spec.wire_model.model_validate_json(response.text)
             except ValidationError as exc:
-                self._record(attempts, response, version, "INVALID_OUTPUT")
+                self._record(attempts, response, version, "INVALID_OUTPUT", spec.schema_id)
                 if not repaired:
                     prompt, repaired = repair_prompt(spec.prompt, _validation_summary(exc)), True
                     continue
                 raise SchemaValidationFailedError(
                     "The model's output did not match the schema after a repair attempt."
                 ) from exc
-            self._record(attempts, response, version, "SUCCESS")
+            self._record(attempts, response, version, "SUCCESS", spec.schema_id)
             break
 
         validation_start = time.perf_counter()
@@ -225,7 +230,7 @@ class ExtractionPipeline:
                     ),
                     policy=policy,
                     deadline=deadline,
-                    on_failure=self._failure_recorder(attempts, version, model),
+                    on_failure=self._failure_recorder(attempts, version, model, spec.schema_id),
                 )
                 return response, index
             except DeadlineExceededError as exc:
@@ -253,7 +258,7 @@ class ExtractionPipeline:
         log.warning("gemini_failover", from_model=from_model, to_model=to_model, reason=reason)
 
     def _failure_recorder(
-        self, attempts: list[Attempt], version: str, model: str
+        self, attempts: list[Attempt], version: str, model: str, schema_id: str
     ) -> Callable[[int, GeminiCallError], None]:
         def on_failure(_: int, exc: GeminiCallError) -> None:
             attempts.append(
@@ -269,6 +274,7 @@ class ExtractionPipeline:
                     error_type=exc.error_type,
                 )
             )
+            _emit(attempts[-1], schema_id)
             log.warning(
                 "gemini_call_failed",
                 model=model,
@@ -313,7 +319,12 @@ class ExtractionPipeline:
         return attempt
 
     def _record(
-        self, attempts: list[Attempt], response: GeminiResponse, version: str, outcome: str
+        self,
+        attempts: list[Attempt],
+        response: GeminiResponse,
+        version: str,
+        outcome: str,
+        schema_id: str,
     ) -> None:
         usage = response.usage
         model = response.model or self._gemini.model
@@ -344,3 +355,17 @@ class ExtractionPipeline:
                 finish_status=response.status,
             )
         )
+        _emit(attempts[-1], schema_id)
+
+
+def _emit(attempt: Attempt, schema_id: str) -> None:
+    emit_model_attempt(
+        model=attempt.model,
+        schema_id=schema_id,
+        outcome=attempt.outcome,
+        latency_ms=attempt.latency_ms,
+        input_tokens=attempt.input_tokens,
+        output_tokens=attempt.output_tokens,
+        thought_tokens=attempt.thought_tokens,
+        cost_usd=attempt.cost_usd,
+    )

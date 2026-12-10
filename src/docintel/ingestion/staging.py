@@ -1,11 +1,14 @@
-"""S3 staging for source documents (FR-02)."""
+"""S3 storage: staged source documents (FR-02) and result copies (ADR-05)."""
 
 import base64
+import hashlib
 from collections.abc import Mapping
 from datetime import datetime
 from typing import IO, Any
 from urllib.parse import urlencode
 from uuid import UUID
+
+from botocore.exceptions import ClientError
 
 _EXTENSIONS = {"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg"}
 
@@ -14,6 +17,10 @@ def source_key(job_id: UUID, mime_type: str, at: datetime) -> str:
     """``staging/YYYY/MM/DD/<job_id>/source.<ext>``: date prefix for ops browsing and lifecycle
     reasoning, job id for uniqueness. The client's filename never becomes part of a key."""
     return f"staging/{at:%Y/%m/%d}/{job_id}/source.{_EXTENSIONS[mime_type]}"
+
+
+def result_key(job_id: UUID) -> str:
+    return f"results/{job_id}.json"  # 7-day lifecycle rule (Terraform storage module)
 
 
 class DocumentStore:
@@ -48,13 +55,35 @@ class DocumentStore:
             "Metadata": {"sha256": sha256_hex},
             "Tagging": urlencode(tags),
         }
-        if self._kms_key_id:
-            kwargs |= {
-                "ServerSideEncryption": "aws:kms",
-                "SSEKMSKeyId": self._kms_key_id,
-                "BucketKeyEnabled": True,
-            }
-        await self._s3.put_object(**kwargs)
+        await self._s3.put_object(**kwargs, **self._encryption())
+
+    def _encryption(self) -> dict[str, Any]:
+        # Every write sends SSE-KMS explicitly; the bucket policy denies writes that don't.
+        if not self._kms_key_id:
+            return {}
+        return {
+            "ServerSideEncryption": "aws:kms",
+            "SSEKMSKeyId": self._kms_key_id,
+            "BucketKeyEnabled": True,
+        }
+
+    async def put_result(self, job_id: UUID, body: bytes) -> None:
+        await self._s3.put_object(
+            Bucket=self._bucket,
+            Key=result_key(job_id),
+            Body=body,
+            ContentType="application/json",
+            ChecksumSHA256=base64.b64encode(hashlib.sha256(body).digest()).decode("ascii"),
+            **self._encryption(),
+        )
+
+    async def get_result(self, job_id: UUID) -> bytes | None:
+        try:
+            return await self.get(result_key(job_id))
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                return None
+            raise
 
     async def get(self, key: str) -> bytes:
         response = await self._s3.get_object(Bucket=self._bucket, Key=key)

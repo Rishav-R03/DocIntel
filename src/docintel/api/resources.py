@@ -20,7 +20,7 @@ from docintel.extraction.pipeline import ExtractionPipeline
 from docintel.health import DatabaseCheck, EventListenerCheck, HealthCheck, S3BucketCheck
 from docintel.ingestion.service import IngestionService
 from docintel.ingestion.staging import DocumentStore
-from docintel.messaging import JobQueue
+from docintel.messaging import AuditReplayQueue, JobQueue
 from docintel.persistence.db import create_engine, create_session_factory
 from docintel.persistence.events import EventBroker
 from docintel.settings import Settings
@@ -34,6 +34,7 @@ class Resources:
     session_factory: async_sessionmaker[AsyncSession]
     ingestion: IngestionService
     events: EventBroker
+    store: DocumentStore  # S3 result copies: GET falls back to them when the database is down
 
 
 ResourcesFactory = Callable[[Settings], AbstractAsyncContextManager[Resources]]
@@ -65,6 +66,7 @@ async def build_resources(
                 store=store,
                 queue=JobQueue(sqs, settings.sqs_jobs_url),
                 pipeline=pipeline,
+                replay=AuditReplayQueue(sqs, settings.sqs_audit_replay_url),
             )
             events = EventBroker(settings)
             await events.start()
@@ -78,6 +80,7 @@ async def build_resources(
                     session_factory=session_factory,
                     ingestion=ingestion,
                     events=events,
+                    store=store,
                 )
             finally:
                 await events.stop()

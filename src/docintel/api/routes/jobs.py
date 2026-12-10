@@ -9,15 +9,17 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from docintel.api.errors import problem_responses
 from docintel.api.middleware import CLIENT_ID_HEADER, safe_id
 from docintel.api.resources import Resources
+from docintel.aws import AWS_ERRORS
 from docintel.domain.errors import DependencyUnavailableError, JobNotFoundError
 from docintel.domain.job import TERMINAL_STATUSES, EventStage, JobMode, JobStatus
+from docintel.extraction.envelope import ResultEnvelope
 from docintel.persistence.errors import database_errors_as_unavailable
 from docintel.persistence.models import Job, JobEvent
 from docintel.persistence.repositories import (
@@ -68,7 +70,7 @@ class JobStatusResponse(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     duration_ms: int | None
-    attempt_count: int
+    attempt_count: int | None  # null when served from the S3 result copy
     error: JobError | None
     result: JobResult | None  # present once COMPLETED
 
@@ -108,7 +110,62 @@ async def _visible_job(request: Request, job_id: uuid.UUID) -> Job:
 
 
 @router.get("/{job_id}", responses=problem_responses(400, 404, 503))
-async def get_job(job_id: uuid.UUID, request: Request) -> JobStatusResponse:
+async def get_job(job_id: uuid.UUID, request: Request, response: Response) -> JobStatusResponse:
+    try:
+        return await _job_from_database(request, job_id)
+    except DependencyUnavailableError:
+        # Degraded mode (ADR-05): a COMPLETED job can still be answered from its S3 result copy.
+        copy = await _job_from_result_copy(request, job_id)
+        if copy is None:
+            raise
+        response.headers["X-Served-From"] = "result-copy"
+        return copy
+
+
+async def _job_from_result_copy(request: Request, job_id: uuid.UUID) -> "JobStatusResponse | None":
+    resources: Resources = request.app.state.resources
+    try:
+        raw = await resources.store.get_result(job_id)
+    except AWS_ERRORS:
+        return None
+    if raw is None:
+        return None
+    env = ResultEnvelope.model_validate_json(raw)
+    caller = safe_id(request.headers.get(CLIENT_ID_HEADER))
+    if env.client_id is not None and env.client_id != caller:
+        return None  # same visibility rule as the database path; keep the 503, leak nothing
+    return JobStatusResponse(
+        job_id=env.job_id,
+        status=JobStatus.COMPLETED,
+        mode=env.mode,
+        schema_id=env.schema_id,
+        mime_type=env.mime_type,
+        size_bytes=env.size_bytes,
+        page_count=env.page_count,
+        created_at=env.created_at,
+        started_at=None,
+        completed_at=env.completed_at,
+        duration_ms=env.duration_ms,
+        attempt_count=None,
+        error=None,
+        result=JobResult(
+            model=env.model,
+            document_validity_score=env.document_validity_score,
+            model_reported_validity=env.model_reported_validity,
+            data=env.data,
+            warnings=env.warnings,
+            usage=JobUsage(
+                input_tokens=env.usage.input_tokens,
+                output_tokens=env.usage.output_tokens,
+                thinking_tokens=env.usage.thinking_tokens,
+                estimated_cost_usd=env.usage.estimated_cost_usd,
+            ),
+            model_ms=env.usage.model_ms,
+        ),
+    )
+
+
+async def _job_from_database(request: Request, job_id: uuid.UUID) -> JobStatusResponse:
     job = await _visible_job(request, job_id)
     if job.status != JobStatus.COMPLETED:
         return JobStatusResponse.from_job(job)

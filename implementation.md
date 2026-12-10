@@ -30,6 +30,10 @@ Changes made during implementation. The sections below keep the original plan; w
 | 2026-11-13 | 4 | Transient async failures requeue with visibility backoff; job marked `FAILED` on the last receive (DLQ only for unparseable messages) | Job state must never diverge from the queue |
 | 2026-11-13 | 4 | Non-final model gets ≤ 50 % of the remaining deadline; provider `retry in …` beyond the deadline → immediate failover / 503 | Hung primary consumed the whole budget |
 | 2026-11-13 | 4 | SSE implemented without `sse-starlette`; NOTIFY is a wake-up only, events read from the DB | No extra dependency; no lost events |
+| 2026-12-10 | 5 | Result copy to S3 **before** the DB write; worker persists an existing copy instead of re-extracting | Never pay for the model twice |
+| 2026-12-10 | 5 | Audit replay via SQS (log line only as last resort); `attempt_id` UUIDv7 + unique constraint (migration 0002) | Idempotent replay; attempt numbers aren't unique across retries |
+| 2026-12-10 | 5 | Replay queue: 20 receives with 30 s–15 min backoff (job queue stays at 3) | Live drill: 9-min window lost an 11-min outage's audit to the DLQ |
+| 2026-12-10 | 5 | Cost metrics via CloudWatch EMF at call time; retention via EventBridge Scheduler + ECS task | Visible during DB outages; no extra service |
 
 ---
 ## Table of Contents

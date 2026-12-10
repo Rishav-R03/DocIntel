@@ -44,6 +44,7 @@ def fake_resources(*checks: FakeCheck) -> ResourcesFactory:
             session_factory=cast(Any, None),
             ingestion=cast(Any, None),
             events=cast(Any, None),
+            store=cast(Any, None),
         )
 
     return factory

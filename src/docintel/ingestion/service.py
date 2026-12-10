@@ -24,7 +24,6 @@ explicitly and always leaves a consistent, explainable state:
 """
 
 import asyncio
-import dataclasses
 import io
 import time
 import uuid
@@ -32,11 +31,10 @@ from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
-import aiohttp
 import structlog
-from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from docintel.aws import AWS_ERRORS
 from docintel.domain.errors import (
     DependencyUnavailableError,
     DocIntelError,
@@ -45,15 +43,17 @@ from docintel.domain.errors import (
 )
 from docintel.domain.ids import uuid7
 from docintel.domain.job import EventStage, JobMode, JobStatus
-from docintel.domain.messages import JobSubmitted
+from docintel.domain.messages import AuditReplay, EventRecord, JobSubmitted
+from docintel.extraction.envelope import save_result_copy
 from docintel.extraction.pipeline import Attempt, ExtractionOutcome, ExtractionPipeline
 from docintel.ingestion.inspect import DocumentInfo, inspect_document
 from docintel.ingestion.staging import DocumentStore, source_key
 from docintel.ingestion.upload import UploadedDocument
-from docintel.messaging import JobQueue
+from docintel.messaging import AuditReplayQueue, JobQueue
 from docintel.persistence.errors import database_errors_as_unavailable
 from docintel.persistence.models import Job
-from docintel.persistence.records import audit_row, jsonable, result_row
+from docintel.persistence.records import audit_row, result_row
+from docintel.persistence.replay import attempt_record, hand_off_for_replay, job_record
 from docintel.persistence.repositories import (
     AuditRepository,
     EventRepository,
@@ -64,8 +64,6 @@ from docintel.schemas.registry import SchemaSpec
 from docintel.settings import Settings
 
 log = structlog.get_logger(__name__)
-
-AWS_ERRORS = (BotoCoreError, ClientError, aiohttp.ClientError, OSError, TimeoutError)
 
 
 def _now() -> datetime:
@@ -81,11 +79,13 @@ class IngestionService:
         store: DocumentStore,
         queue: JobQueue,
         pipeline: ExtractionPipeline | None = None,
+        replay: AuditReplayQueue | None = None,
     ) -> None:
         self._settings = settings
         self._session_factory = session_factory
         self._store = store
         self._queue = queue
+        self._replay = replay or AuditReplayQueue(None, None)  # unconfigured: log fallback only
         self._pipeline = pipeline  # None when no Gemini key is configured (local dev only)
         self._sync_slots = asyncio.Semaphore(settings.sync_max_concurrency)
         self._background: set[asyncio.Task[None]] = set()
@@ -199,48 +199,59 @@ class IngestionService:
         if error is not None:
             job.error_code = error.code.value
             job.error_detail = error.detail
+        timeline = [
+            EventRecord(
+                stage=EventStage.UPLOADED,
+                at=uploaded_at,
+                payload={"size_bytes": job.size_bytes, "mime_type": job.mime_type},
+            ),
+            *([EventRecord(stage=EventStage.S3_STAGED, at=started_at)] if staged else []),
+            EventRecord(stage=EventStage.GEMINI_PROCESSING, at=started_at),
+            *(
+                [
+                    EventRecord(stage=EventStage.VALIDATED, at=finished_at),
+                    EventRecord(stage=EventStage.COMPLETED, at=finished_at),
+                ]
+                if outcome is not None
+                else [
+                    EventRecord(
+                        stage=EventStage.FAILED,
+                        at=finished_at,
+                        payload={"error_code": job.error_code},
+                    )
+                ]
+            ),
+        ]
+        # S3 copy first (ADR-05): if the database write below fails, the result still exists.
+        result_saved = (
+            await save_result_copy(self._store, job, outcome, completed_at=finished_at)
+            if outcome is not None
+            else False
+        )
         try:
             with database_errors_as_unavailable():
                 async with self._session_factory() as session, session.begin():
                     JobRepository(session).add(job)
                     await session.flush()  # job row before its children (FKs)
                     events = EventRepository(session)
-                    events.add(
-                        job.id,
-                        EventStage.UPLOADED,
-                        at=uploaded_at,
-                        payload={"size_bytes": job.size_bytes, "mime_type": job.mime_type},
-                    )
-                    if staged:
-                        events.add(job.id, EventStage.S3_STAGED, at=started_at)
-                    events.add(job.id, EventStage.GEMINI_PROCESSING, at=started_at)
+                    for e in timeline:
+                        events.add(job.id, EventStage(e.stage), at=e.at, payload=e.payload)
                     if outcome is not None:
-                        events.add(job.id, EventStage.VALIDATED, at=finished_at)
-                        events.add(job.id, EventStage.COMPLETED, at=finished_at)
                         ResultRepository(session).add(result_row(job, outcome))
-                    else:
-                        events.add(
-                            job.id,
-                            EventStage.FAILED,
-                            at=finished_at,
-                            payload={"error_code": job.error_code},
-                        )
                     AuditRepository(session).add_all([audit_row(job.id, a) for a in attempts])
         except DependencyUnavailableError:
-            # Graceful degradation: the client already has its answer. Keep the audit trail in
-            # the log stream (no document content, only metadata/tokens/cost) for replay.
-            log.error(
-                "sync_persist_failed",
-                audit_fallback=True,
-                job={
-                    "id": str(job.id),
-                    "status": job.status.value,
-                    "schema_id": job.schema_id,
-                    "error_code": job.error_code,
-                    "duration_ms": job.duration_ms,
-                },
-                attempts=[jsonable(dataclasses.asdict(a)) for a in attempts],
-                exc_info=True,
+            # Graceful degradation: the client already has its answer. The job, its timeline and
+            # every attempt go to the replay queue; the result itself is in the S3 copy.
+            log.error("sync_persist_failed", result_copy_saved=result_saved, exc_info=True)
+            await hand_off_for_replay(
+                self._replay,
+                AuditReplay(
+                    job_id=job.id,
+                    job=job_record(job),
+                    events=timeline,
+                    attempts=[attempt_record(a) for a in attempts],
+                    persist_result_from_s3=result_saved,
+                ),
             )
             return
         if outcome is not None and staged:
@@ -279,6 +290,9 @@ class IngestionService:
             payload_sha256=upload.sha256,
             s3_key=source_key(job_id, upload.mime_type, at),
             attempt_count=0,
+            # Set by the app, not left to the server default: if the database is down the row
+            # is written later by audit replay, and the S3 result envelope needs it now.
+            created_at=at,
         )
 
     async def _inspect(self, upload: UploadedDocument, schema: SchemaSpec) -> DocumentInfo:

@@ -124,6 +124,10 @@ class LlmCallAudit(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    # Natural key for idempotent replay (migration 0002): generated when the attempt happens.
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), unique=True, server_default=text("gen_random_uuid()")
+    )
     job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     attempt: Mapped[int] = mapped_column(Integer)
     model: Mapped[str] = mapped_column(Text)

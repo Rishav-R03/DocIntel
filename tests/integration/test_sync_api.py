@@ -102,7 +102,8 @@ def test_sync_extraction_returns_result_and_persists_audit_trail(
     )
     assert str(audit["estimated_cost_usd"]) == body["usage"]["estimated_cost_usd"]
     # --- COMPLETED: the staged source is deleted (data minimisation)
-    assert aws.objects() == []
+    # source deleted; the S3 result copy (ADR-05) stays until its 7-day lifecycle
+    assert aws.objects() == [f"results/{job['id']}.json"]
 
 
 def test_provider_outage_returns_503_and_audits_every_attempt(
@@ -142,11 +143,15 @@ def test_database_down_still_returns_the_extraction(
     records = [
         json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")
     ]
-    [fallback] = [r for r in records if r.get("event") == "sync_persist_failed"]
-    assert fallback["audit_fallback"] is True
-    assert fallback["attempts"][0]["input_tokens"] == 2000
-    assert fallback["attempts"][0]["cost_usd"] == "0.005250"
-    assert "password" not in json.dumps(fallback).lower()  # no frame locals (see test_logging)
+    [failure] = [r for r in records if r.get("event") == "sync_persist_failed"]
+    assert failure["result_copy_saved"] is True
+    assert "password" not in json.dumps(failure).lower()  # no frame locals (see test_logging)
+    # Phase 5: the audit trail goes to the replay queue (log line only if SQS fails too).
+    assert any(r.get("event") == "audit_replay_enqueued" for r in records)
+    [message] = aws.messages(aws.replay_queue_url)
+    bundle = json.loads(message["Body"])
+    assert bundle["attempts"][0]["input_tokens"] == 2000
+    assert bundle["attempts"][0]["cost_usd"] == "0.005250"
 
 
 def test_storage_down_still_returns_the_extraction(db_settings: Settings, aws: Aws) -> None:

@@ -22,6 +22,7 @@ def result_row(job: Job, outcome: ExtractionOutcome) -> ExtractionResult:
 
 def audit_row(job_id: uuid.UUID, a: Attempt) -> LlmCallAudit:
     return LlmCallAudit(
+        attempt_id=a.attempt_id,
         job_id=job_id,
         attempt=a.attempt,
         model=a.model,

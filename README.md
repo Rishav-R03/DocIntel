@@ -14,6 +14,7 @@ Headless microservice that turns PDFs and images (invoices, financial statements
 | 2. Ingestion | ✅ Complete |
 | 3. Extraction engine + sync API | ✅ Complete (verified live on Gemini; primary-model latency pending provider capacity) |
 | 4. Async worker + live progress (SSE) | ✅ Complete (verified live) |
+| 5. Audit, cost & persistence | ✅ Complete (live outage drill passed) |
 
 Today you can upload a document and either:
 - get the extracted JSON back immediately (`mode=sync`, which calls Gemini), or

@@ -34,6 +34,9 @@ module "jobs_queue" {
 module "audit_replay_queue" {
   source = "../../modules/queue"
   name   = "${local.name}-audit-replay"
+  # With the handler's 30 s..15 min backoff, 20 receives ride out ~4 h of database outage
+  # before the DLQ (3 receives x 180 s = 9 min was too short; found in a live drill).
+  max_receive_count = 20
 }
 
 module "database" {
@@ -74,17 +77,18 @@ locals {
   db_secret = module.database.master_user_secret_arn
 
   app_environment = {
-    DOCINTEL_ENV              = var.environment
-    DOCINTEL_LOG_LEVEL        = "INFO"
-    DOCINTEL_DB_HOST          = module.database.address
-    DOCINTEL_DB_PORT          = tostring(module.database.port)
-    DOCINTEL_DB_NAME          = module.database.db_name
-    DOCINTEL_DB_SSL_MODE      = "verify-full"
-    DOCINTEL_DB_SSL_ROOT_CERT = "/etc/ssl/certs/rds-global-bundle.pem"
-    DOCINTEL_AWS_REGION       = var.region
-    DOCINTEL_S3_BUCKET        = module.storage.bucket_name
-    DOCINTEL_S3_KMS_KEY_ID    = module.storage.kms_key_arn
-    DOCINTEL_SQS_JOBS_URL     = module.jobs_queue.url
+    DOCINTEL_ENV                  = var.environment
+    DOCINTEL_LOG_LEVEL            = "INFO"
+    DOCINTEL_DB_HOST              = module.database.address
+    DOCINTEL_DB_PORT              = tostring(module.database.port)
+    DOCINTEL_DB_NAME              = module.database.db_name
+    DOCINTEL_DB_SSL_MODE          = "verify-full"
+    DOCINTEL_DB_SSL_ROOT_CERT     = "/etc/ssl/certs/rds-global-bundle.pem"
+    DOCINTEL_AWS_REGION           = var.region
+    DOCINTEL_S3_BUCKET            = module.storage.bucket_name
+    DOCINTEL_S3_KMS_KEY_ID        = module.storage.kms_key_arn
+    DOCINTEL_SQS_JOBS_URL         = module.jobs_queue.url
+    DOCINTEL_SQS_AUDIT_REPLAY_URL = module.audit_replay_queue.url
   }
 
   # ECS resolves JSON keys inside the RDS-managed secret: <arn>:<json-key>::
@@ -111,9 +115,9 @@ data "aws_iam_policy_document" "api" {
     resources = [module.storage.kms_key_arn]
   }
   statement {
-    sid       = "EnqueueJobs"
+    sid       = "EnqueueJobsAndAuditReplays"
     actions   = ["sqs:SendMessage"]
-    resources = [module.jobs_queue.arn]
+    resources = [module.jobs_queue.arn, module.audit_replay_queue.arn]
   }
 }
 
@@ -209,4 +213,87 @@ module "ci_deploy_role" {
     module.api.task_role_arn, module.api.execution_role_arn,
     module.worker.task_role_arn, module.worker.execution_role_arn,
   ]
+}
+
+# ------------------------------------------------------------------ maintenance + observability
+# Nightly retention (python -m docintel.maintenance.retention) as a one-off task on the api's task
+# definition family (latest revision): same image, same DB credentials, no extra service to run.
+data "aws_iam_policy_document" "scheduler_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["scheduler.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role" "retention_scheduler" {
+  name               = "${local.name}-retention-scheduler"
+  assume_role_policy = data.aws_iam_policy_document.scheduler_assume.json
+}
+
+data "aws_iam_policy_document" "retention_scheduler" {
+  statement {
+    actions   = ["ecs:RunTask"]
+    resources = ["arn:aws:ecs:${var.region}:${local.account_id}:task-definition/${module.api.task_definition_family}*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "ecs:cluster"
+      values   = [module.cluster.arn]
+    }
+  }
+  statement {
+    actions   = ["iam:PassRole"]
+    resources = [module.api.task_role_arn, module.api.execution_role_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "retention_scheduler" {
+  name   = "run-retention-task"
+  role   = aws_iam_role.retention_scheduler.id
+  policy = data.aws_iam_policy_document.retention_scheduler.json
+}
+
+resource "aws_scheduler_schedule" "retention" {
+  name                         = "${local.name}-retention"
+  schedule_expression          = "cron(30 3 * * ? *)" # 03:30 UTC daily
+  schedule_expression_timezone = "UTC"
+  flexible_time_window {
+    mode = "OFF"
+  }
+  target {
+    arn      = module.cluster.arn
+    role_arn = aws_iam_role.retention_scheduler.arn
+    ecs_parameters {
+      task_definition_arn = "arn:aws:ecs:${var.region}:${local.account_id}:task-definition/${module.api.task_definition_family}"
+      launch_type         = "FARGATE"
+      network_configuration {
+        subnets          = module.network.private_subnet_ids
+        security_groups  = [module.api.security_group_id]
+        assign_public_ip = false
+      }
+    }
+    input = jsonencode({
+      containerOverrides = [{ name = "app", command = ["python", "-m", "docintel.maintenance.retention"] }]
+    })
+    retry_policy {
+      maximum_retry_attempts = 2
+    }
+  }
+}
+
+module "observability" {
+  source               = "../../modules/observability"
+  name                 = local.name
+  region               = var.region
+  environment          = var.environment
+  daily_cost_alarm_usd = var.daily_cost_alarm_usd
+  alarm_topic_arn      = var.alarm_topic_arn
+  replay_dlq_name      = module.audit_replay_queue.dlq_name
 }

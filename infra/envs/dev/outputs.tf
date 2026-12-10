@@ -12,3 +12,5 @@ output "api_security_group_id" { value = module.api.security_group_id }
 output "deploy_role_arn" { value = module.ci_deploy_role.role_arn }
 output "gemini_secret_arn" { value = aws_secretsmanager_secret.gemini_api_key.arn }
 output "jobs_dlq_url" { value = module.jobs_queue.dlq_url }
+output "audit_replay_dlq_url" { value = module.audit_replay_queue.dlq_url }
+output "cost_dashboard" { value = module.observability.dashboard_name }

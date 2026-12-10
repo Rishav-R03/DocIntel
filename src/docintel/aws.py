@@ -3,9 +3,14 @@
 from typing import Any
 
 import aioboto3
+import aiohttp
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 from docintel.settings import Settings
+
+# Everything an S3/SQS call can raise for an availability problem (vs. a bug in our code).
+AWS_ERRORS = (BotoCoreError, ClientError, aiohttp.ClientError, OSError, TimeoutError)
 
 # Standard retry mode = exponential backoff + jitter for throttling/5xx inside botocore.
 # read_timeout must stay above the SQS long-poll wait (20 s).

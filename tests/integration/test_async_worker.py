@@ -106,7 +106,8 @@ def test_worker_completes_job_and_get_returns_result(db_settings: Settings, aws:
     ]
     assert _count(db_settings, "extraction_results", job_id) == 1
     assert _count(db_settings, "llm_call_audit", job_id) == 1
-    assert aws.objects() == []  # source deleted on COMPLETED
+    # source deleted on COMPLETED; only the result copy (ADR-05) remains
+    assert aws.objects() == [f"results/{job_id}.json"]
 
     with TestClient(create_app(settings)) as client:
         body = client.get(f"/api/v1/jobs/{job_id}").json()

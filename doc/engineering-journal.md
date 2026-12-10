@@ -11,7 +11,7 @@ The plan lives in [implementation.md](../implementation.md) and the product requ
 | 2: Ingestion & staging | ✅ Complete and verified locally; KMS/checksum enforcement to confirm in AWS dev | [Phase 2](#phase-2-ingestion--staging-pipeline) |
 | 3: Extraction engine & sync API | ✅ Complete; verified live on real Gemini. Primary-model latency and golden-set accuracy pending (provider overload, no labelled set) | [Phase 3](#phase-3-extraction-engine--sync-api) |
 | 4: Async processing & SSE | ✅ Complete; verified live on real Gemini. SSE load targets pending (Phase 8) | [Phase 4](#phase-4-async-processing--live-progress-sse) |
-| 5: Audit, cost & persistence | Not started | |
+| 5: Audit, cost & persistence | ✅ Complete; live outage drill passed. Dashboards/alarms written, not deployed | [Phase 5](#phase-5-audit-cost--persistence) |
 | 6: Reliability & security hardening | Not started | |
 | 7: Production infra & CD | Not started | |
 | 8: Verification & UAT | Not started | |
@@ -745,3 +745,123 @@ During live verification an async job never progressed. The image build had sile
 - That failure is precisely the "job stuck in `STAGED` with no message" case. I'd designed a reaper for it, and now I have a concrete reproduction to test it against.
 
 **Numbers to remember:** 180 s visibility, heartbeat every 60 s · backoff 30/60/120 s (cap 15 min) · 3 receives then `FAILED` · 5 Gemini attempts per async job vs 3 sync · 120 s async job deadline · 15 s SSE keep-alive, 10 min stream cap · primary ≤ 50 % of the remaining budget · 200 tests / 94 % coverage.
+
+---
+
+## Phase 5: Audit, Cost & Persistence
+
+### 5.1 Goal
+
+Make the audit trail and results survive a database outage, and make the model never get paid for twice (FR-09, NFR-05). Add cost visibility that doesn't depend on the database, plus data retention.
+
+### 5.2 What we built
+
+| Area | What exists now | Key files |
+|---|---|---|
+| S3 result copy | `results/{job_id}.json` (versioned envelope, SSE-KMS) written **before** the DB transaction, by both sync and worker | [extraction/envelope.py](../src/docintel/extraction/envelope.py), [staging.py](../src/docintel/ingestion/staging.py) |
+| No double cost | The worker checks for a result copy before calling Gemini; a retry after a failed DB write persists the copy instead | [worker/extraction_handler.py](../src/docintel/worker/extraction_handler.py) |
+| GET fallback | `GET /jobs/{id}` serves the copy when the DB is down (`X-Served-From: result-copy`), same client-visibility rule | [api/routes/jobs.py](../src/docintel/api/routes/jobs.py) |
+| Audit replay | Versioned `AuditReplay` bundle → SQS → second consumer loop in the worker → idempotent writes | [persistence/replay.py](../src/docintel/persistence/replay.py), [worker/replay_handler.py](../src/docintel/worker/replay_handler.py), [messages.py](../src/docintel/domain/messages.py) |
+| Idempotent audit | Migration `0002`: `llm_call_audit.attempt_id` (UUIDv7, unique); `INSERT … ON CONFLICT DO NOTHING` | [migrations/versions/0002…](../migrations/versions/0002_audit_attempt_id.py) |
+| Cost metrics | CloudWatch Embedded Metric Format: one record per Gemini attempt (calls, latency, tokens, cost by env, model, schema, outcome) | [metrics.py](../src/docintel/metrics.py) |
+| Retention | `python -m docintel.maintenance.retention`: terminal jobs > 90 days, audit > 13 months, batched | [maintenance/retention.py](../src/docintel/maintenance/retention.py) |
+| Infrastructure | EventBridge Scheduler nightly retention task; `observability` module (cost dashboard, daily-spend alarm, replay-DLQ alarm); replay queue with 20 receives; IAM and env wiring | [infra/](../infra/) |
+| Tests | **207** (7 new), 93 % coverage, including outage → replay → duplicate replay | [test_persistence_resilience.py](../tests/integration/test_persistence_resilience.py) |
+
+### 5.3 Key decisions and trade-offs
+
+#### D1. Write the result to S3 *before* the database
+- **Decision:** On success, both paths write a result envelope to S3 first, then run the DB transaction. Worker order: claim → **check for an existing copy** → extract → write copy → persist.
+- **Why:**
+  - The expensive, non-repeatable step is the model call. Once its output is durable, a database failure costs a retry, not another model call.
+  - A test proves it: the second run, after an injected DB failure, makes **zero** Gemini calls.
+  - The copy also lets `GET` keep answering during an outage.
+- **Cost:**
+  - One extra S3 PUT per document (fractions of a cent).
+  - Results exist in two places for 7 days (S3 lifecycle). Same KMS key, same access controls.
+  - The copy write is best effort: if S3 *and* the DB are both down, a sync caller still has the result in the response, but nothing durable exists.
+
+#### D2. A replay queue, not just a log line
+- **Decision:** When persistence fails, the job, its event timeline and every attempt go into an `AuditReplay` bundle on SQS. A second consumer loop in the worker (concurrency 4) writes them. The structured `audit_fallback` log line remains as the last resort if SQS fails too.
+- **Alternatives:**
+  - Log only (Phase 3): needs a human or a log-mining job to recover.
+  - Retry inside the API request: holds the client hostage to the database.
+- **Why:** It's automatic, durable and observable (queue depth, DLQ alarm). The bundle **never carries document data**: the result is read from the S3 copy, which keeps SQS messages small and avoids duplicating customer data into another system.
+
+#### D3. Idempotency needs a natural key you didn't have
+- **Problem found while designing:** attempt numbers restart at 1 on every worker retry, so `(job_id, attempt)` isn't unique. A replay delivered twice (SQS is at-least-once), or a replay racing the worker's own retry, would duplicate audit rows and **double-count cost**.
+- **Decision:** Each attempt gets a **UUIDv7 `attempt_id`** when it happens. Migration `0002` adds a unique constraint, and every audit write is `INSERT … ON CONFLICT (attempt_id) DO NOTHING`. Events and results are inserted only when the same replay *inserted* the job row, so a duplicate delivery never repeats the timeline.
+- **Migration discipline:** expand-only. Existing rows get `gen_random_uuid()` as a server default, so old code keeps working during a rolling deploy.
+
+#### D4. Metrics at call time, not at persist time
+- **Decision:** One EMF log line per Gemini attempt, emitted from the pipeline. Dimensions: `[Env, Model, SchemaId]`, `[Env, Outcome]`, `[Env]`. Never a job ID.
+- **Why EMF:** CloudWatch extracts metrics from the log stream we already ship. No agent, no `PutMetricData` calls, no extra latency on the request path.
+- **Why at call time:** Cost stays visible **while the database is down**, which is precisely when you most need to know whether retries are running up a bill.
+- **Cardinality:** every distinct dimension value is a separately billed metric; a job ID would mean millions.
+- **Cost:** Metrics are only emitted with JSON logs (`log_json=true`), since console logs aren't parseable.
+
+#### D5. Retention: small batches, never in-flight work
+- **Decision:** `DELETE … WHERE id IN (SELECT … LIMIT 1000)` in a loop, each batch its own short transaction. Only `COMPLETED`/`FAILED` jobs are eligible (cascade removes events and results). Audit rows are kept 13 months for year-over-year cost reporting. It runs nightly as a one-off ECS task on the API task definition, via EventBridge Scheduler.
+- **Why:** One giant `DELETE` would hold locks and bloat WAL while the API and worker are writing. In-flight jobs, however old, are a reaper's problem (Phase 6), not retention's.
+
+### 5.4 Problems we hit (and how we solved them)
+
+| # | Problem | Root cause | Fix / lesson |
+|---|---|---|---|
+| P1 | **Live drill:** the audit bundle of an 11-minute DB outage ended up in the **DLQ** | The replay queue inherited the job queue's policy: 3 receives × 180 s ≈ **9 minutes** of patience | The replay handler now reschedules with exponential backoff (30 s … 15 min), and the replay queue allows **20 receives (~4 h)**. Regression test added. **Lesson:** a retry policy must be sized for the failure it handles; a DB outage is not a transient 503. |
+| P2 | `bootstrap` crashed after that change: `QueueAlreadyExists` | SQS rejects `CreateQueue` for an existing name with *different* attributes. The script was idempotent only while config never changed | On that error, `set_queue_attributes`: converge like Terraform's in-place update. **Lesson:** "idempotent" setup must handle *changed* config, not just re-runs. |
+| P3 | Readiness reported **S3** unavailable while only **Postgres** was down | Local Docker DNS: resolving a *stopped* container's name takes ~3.9 s to fail, and concurrent lookups in the process wait behind it (S3: 45 ms alone → 3,847 ms) | Diagnosed with a timing probe; **local-only** (RDS DNS keeps resolving during an outage). Documented, not "fixed" around. **Lesson:** measure before blaming a dependency, since health checks can interfere with each other. |
+| P4 | A new backoff test "didn't raise" with the DB down | The test bundle was empty, so `apply_replay` issued no SQL; an async session doesn't connect until the first statement | Test now uses a realistic bundle. **Lesson:** a test that can't touch the failing dependency proves nothing. |
+| P5 | `service.py` syntax error after a scripted edit | A replacement block without a trailing newline glued two lines together | Caught immediately by ruff/mypy. Reminder to check edits made with scripts as carefully as edits made by hand |
+| P6 | Three Phase 3/4 tests failed | They asserted "S3 is empty after COMPLETED" and "audit goes to a log line", both now intentionally different | Updated to the new contract: the source is deleted, the result copy remains, the audit goes to the queue |
+
+### 5.5 Verification evidence
+
+| Check | Result |
+|---|---|
+| ruff, `mypy --strict` (63 files) | Clean |
+| Tests | **207 passed**, 93 % coverage |
+| Migration `0002` | Model/migration drift check passes; applied on the live stack (`alembic_version = 0002`) |
+| Outage → replay → duplicate replay (integration) | Job, 5 events, result, audit all written once; second delivery changes nothing |
+| No double cost (integration) | DB failure after extraction → retry persists from S3 copy with **0** model calls; audit written exactly once via replay |
+| GET fallback | 200 + `X-Served-From: result-copy`; another client → 503 (no leak); unknown job → 503 |
+| Retention | Old terminal jobs and their events deleted; old in-flight and recent kept; 400-day audit deleted; batching exercised (batch = 1) |
+| EMF format | Every dimension and metric is a top-level field; no job-ID dimension; off with console logs |
+| Replay backoff | 30 / 120 / 900 s at receives 1 / 3 / 8 |
+| **Live drill (real Gemini)** | Postgres stopped → sync **200** (fallback model, $0.002379) → result copy in S3 → bundle queued → `GET` 200 from copy → Postgres restarted → (DLQ, P1) → redrive → replayed: job `COMPLETED`, 5 events, result 1487.50, **3 audit rows incl. 2 failed primary attempts**, cost matches the response exactly |
+| Terraform | fmt clean; `validate` OK (scheduler, observability, IAM, `max_receive_count = 20`) |
+
+### 5.6 Phase 5 exit criteria
+
+| Criterion | Status |
+|---|---|
+| 100 % of Gemini attempts have an audit row (directly or after replay) | ✅ Live drill: all 3 attempts, including failures, recovered after a DB outage |
+| Sync extraction succeeds with the DB down | ✅ Tests + live |
+| Cost per request matches a manual calculation within $0.000001 | ✅ Live $0.002379 = response = audit sum; unit tests reproduce the formula exactly |
+
+### 5.7 Known limitations carried forward
+
+- **Stuck-job reaper:** async jobs orphaned in `STAGED` (e.g. the Phase 4 incident). **Phase 6.**
+- If S3 *and* the DB are both down, a sync result exists only in the response.
+- The replay DLQ still needs a runbook entry (redrive procedure). The Terraform alarm exists. **Phase 6 runbooks.**
+- Dashboards and alarms are written but not deployed (no AWS account yet).
+- Readiness during local DB outages can misreport S3 (P3); not expected in AWS.
+
+### 5.8 Likely interview questions, with answers
+
+**"Your database goes down mid-request. What happens?"**
+The client still gets its extraction; persistence happens after the response. The result is written to S3 before the database write, and the job, its timeline and every model attempt go onto an SQS replay queue. When the database comes back, a replay consumer writes it all idempotently. We drilled this live: stopped Postgres, extracted a document, restarted, and every row came back, including the two failed model attempts, with cost matching to the cent.
+
+**"How do you avoid paying for the LLM twice?"**
+The model call is the expensive, non-repeatable step, so its output is made durable first: S3 before the database. When the worker retries a job after a failed DB write, it checks for that copy before calling Gemini and persists it instead. A test injects a DB failure after extraction and asserts the second run makes zero model calls.
+
+**"How is the replay idempotent?"**
+Every model attempt gets a UUIDv7 when it happens, with a unique constraint, and inserts are `ON CONFLICT DO NOTHING`. I had to add that key. Attempt numbers restart on every retry, so the obvious `(job_id, attempt)` key isn't unique, and duplicates would have double-counted cost. Events and results are only inserted when the same replay inserted the job row, so a second delivery can't duplicate the timeline.
+
+**"Tell me about something your testing caught that unit tests wouldn't."**
+A live outage drill. The replay queue reused the job queue's retry policy, 3 receives at 180 seconds, so it gave up after about 9 minutes. The outage lasted 11, and the audit trail landed in the dead-letter queue. Nothing was lost, but it needed a human. A retry policy has to match the failure it's for: a database outage isn't a 503. The fix was exponential backoff to 15 minutes and 20 receives, about 4 hours.
+
+**"Why emit metrics from logs?"**
+CloudWatch Embedded Metric Format turns a structured log line into metrics with no agent and no API call on the request path. They're emitted when the model call happens, not when it's saved, so cost is visible even during a database outage. Dimensions are low-cardinality on purpose: a job-ID dimension would create a billed metric per job.
+
+**Numbers to remember:** results copy 7-day lifecycle · replay backoff 30 s → 15 min, 20 receives ≈ 4 h · retention 90 days (jobs) / 395 days (audit), batches of 1,000 at 03:30 UTC · daily-spend alarm default $5 · 207 tests / 93 % coverage · live drill: 3 of 3 attempts recovered, $0.002379 exact.

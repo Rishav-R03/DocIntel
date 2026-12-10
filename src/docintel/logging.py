@@ -11,6 +11,7 @@ import sys
 import structlog
 from structlog.types import EventDict, Processor, WrappedLogger
 
+from docintel.metrics import configure_metrics
 from docintel.settings import Settings
 
 # Structured tracebacks WITHOUT frame locals. structlog's default ``dict_tracebacks`` serialises
@@ -74,6 +75,7 @@ def configure_logging(settings: Settings) -> None:
             processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta, *renderer],
         )
     )
+    configure_metrics(enabled=settings.log_json, env=settings.env)
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(settings.log_level)

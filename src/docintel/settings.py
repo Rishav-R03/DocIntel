@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     s3_bucket: str
     s3_kms_key_id: str | None = None  # required outside `local`: every staged object is SSE-KMS
     sqs_jobs_url: str
+    # Audit bundles that couldn't be written while the database was down (Phase 5). Optional:
+    # without it, failures fall back to a structured `audit_fallback` log line only.
+    sqs_audit_replay_url: str | None = None
 
     # ---- ingestion limits (FR-03)
     max_upload_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
@@ -76,6 +79,11 @@ class Settings(BaseSettings):
     worker_job_deadline_s: float = Field(default=120.0, gt=0)
     worker_max_receives: int = Field(default=3, ge=1)  # = DLQ maxReceiveCount (TF / bootstrap)
     retry_max_attempts_async: int = Field(default=5, ge=1, le=10)
+
+    # ---- retention (nightly job: python -m docintel.maintenance.retention)
+    result_retention_days: int = Field(default=90, ge=1)  # terminal jobs + events + results
+    audit_retention_days: int = Field(default=395, ge=30)  # llm_call_audit: 13 months of cost
+    retention_batch_size: int = Field(default=1000, ge=1)
 
     # ---- live progress (SSE)
     sse_heartbeat_s: float = Field(default=15.0, gt=0)

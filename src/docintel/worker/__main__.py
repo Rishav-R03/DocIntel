@@ -15,9 +15,11 @@ from docintel.extraction.factory import build_pipeline
 from docintel.extraction.gemini_client import create_genai_client
 from docintel.ingestion.staging import DocumentStore
 from docintel.logging import configure_logging
+from docintel.messaging import AuditReplayQueue
 from docintel.persistence.db import create_engine, create_session_factory
 from docintel.settings import get_settings
 from docintel.worker.extraction_handler import ExtractionHandler
+from docintel.worker.replay_handler import AuditReplayHandler
 from docintel.worker.runner import Worker
 
 log = structlog.get_logger(__name__)
@@ -49,12 +51,14 @@ async def main() -> None:
             aws.client("sqs", **client_kwargs(settings)) as sqs,
             aws.client("s3", **client_kwargs(settings)) as s3,
         ):
+            session_factory = create_session_factory(engine)
+            store = DocumentStore(s3, bucket=settings.s3_bucket, kms_key_id=settings.s3_kms_key_id)
+            replay_queue = AuditReplayQueue(sqs, settings.sqs_audit_replay_url)
             handler = ExtractionHandler(
                 settings=settings,
-                session_factory=create_session_factory(engine),
-                store=DocumentStore(
-                    s3, bucket=settings.s3_bucket, kms_key_id=settings.s3_kms_key_id
-                ),
+                session_factory=session_factory,
+                store=store,
+                replay=replay_queue,
                 pipeline=(
                     build_pipeline(
                         settings, genai_client, max_attempts=settings.retry_max_attempts_async
@@ -72,8 +76,28 @@ async def main() -> None:
                 drain_timeout_s=settings.worker_drain_timeout_s,
                 visibility_timeout_s=settings.sqs_visibility_timeout_s,
             )
-            _install_signal_handlers(worker.request_stop)
-            await worker.run()
+            workers = [worker]
+            if settings.sqs_audit_replay_url:
+                # Second consumer loop, same process: replays audit bundles written while the
+                # database was down. Low concurrency; ordering doesn't matter (idempotent).
+                workers.append(
+                    Worker(
+                        sqs=sqs,
+                        queue_url=settings.sqs_audit_replay_url,
+                        handler=AuditReplayHandler(session_factory=session_factory, store=store),
+                        concurrency=4,
+                        wait_time_s=settings.sqs_wait_time_s,
+                        drain_timeout_s=settings.worker_drain_timeout_s,
+                        visibility_timeout_s=settings.sqs_visibility_timeout_s,
+                    )
+                )
+
+            def stop_all() -> None:
+                for w in workers:
+                    w.request_stop()
+
+            _install_signal_handlers(stop_all)
+            await asyncio.gather(*(w.run() for w in workers))
     finally:
         if genai_client is not None:
             await genai_client.aio.aclose()

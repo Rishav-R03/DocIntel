@@ -27,3 +27,15 @@ variable "create_github_oidc_provider" {
   type    = bool
   default = true
 }
+
+variable "daily_cost_alarm_usd" {
+  description = "Alarm when model spend (from EMF metrics) exceeds this per day."
+  type        = number
+  default     = 5
+}
+
+variable "alarm_topic_arn" {
+  description = "SNS topic for alarms (on-call routing arrives in Phase 6). Null = alarm state only."
+  type        = string
+  default     = null
+}

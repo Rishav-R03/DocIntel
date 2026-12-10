@@ -15,6 +15,7 @@ x-app-env: &app-env
   DOCINTEL_AWS_ENDPOINT_URL: http://moto:5000
   DOCINTEL_S3_BUCKET: docintel-local
   DOCINTEL_SQS_JOBS_URL: http://moto:5000/123456789012/docintel-local-jobs
+  DOCINTEL_SQS_AUDIT_REPLAY_URL: http://moto:5000/123456789012/docintel-local-audit-replay
   AWS_ACCESS_KEY_ID: test
   AWS_SECRET_ACCESS_KEY: test
 
