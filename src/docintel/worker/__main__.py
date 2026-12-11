@@ -7,6 +7,7 @@ timeout (25 s default) is set below that so in-flight jobs finish or are release
 import asyncio
 import signal
 from collections.abc import Callable
+from datetime import timedelta
 
 import structlog
 
@@ -15,7 +16,8 @@ from docintel.extraction.factory import build_pipeline
 from docintel.extraction.gemini_client import create_genai_client
 from docintel.ingestion.staging import DocumentStore
 from docintel.logging import configure_logging
-from docintel.messaging import AuditReplayQueue
+from docintel.maintenance.reaper import reaper_loop
+from docintel.messaging import AuditReplayQueue, JobQueue
 from docintel.persistence.db import create_engine, create_session_factory
 from docintel.settings import get_settings
 from docintel.worker.extraction_handler import ExtractionHandler
@@ -75,6 +77,7 @@ async def main() -> None:
                 wait_time_s=settings.sqs_wait_time_s,
                 drain_timeout_s=settings.worker_drain_timeout_s,
                 visibility_timeout_s=settings.sqs_visibility_timeout_s,
+                gate=handler.blocked_for,  # pause intake while every model's circuit is open
             )
             workers = [worker]
             if settings.sqs_audit_replay_url:
@@ -92,12 +95,26 @@ async def main() -> None:
                     )
                 )
 
+            stop_reaper = asyncio.Event()
+            reaper = asyncio.create_task(
+                reaper_loop(
+                    session_factory,
+                    JobQueue(sqs, settings.sqs_jobs_url),
+                    interval_s=settings.reaper_interval_s,
+                    stuck_after=timedelta(seconds=settings.reaper_stuck_after_s),
+                    give_up_after=timedelta(seconds=settings.reaper_give_up_after_s),
+                    stop=stop_reaper,
+                )
+            )
+
             def stop_all() -> None:
+                stop_reaper.set()
                 for w in workers:
                     w.request_stop()
 
             _install_signal_handlers(stop_all)
             await asyncio.gather(*(w.run() for w in workers))
+            await reaper
     finally:
         if genai_client is not None:
             await genai_client.aio.aclose()

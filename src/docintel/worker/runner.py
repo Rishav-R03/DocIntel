@@ -8,7 +8,7 @@ visibility timeout, so handlers must be idempotent (implementation.md §4.10.5).
 import asyncio
 import contextlib
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import structlog
@@ -32,6 +32,7 @@ class Worker:
         wait_time_s: int = 20,
         drain_timeout_s: float = 25.0,
         visibility_timeout_s: int = 180,
+        gate: Callable[[], float] | None = None,
     ) -> None:
         self._sqs = sqs
         self._queue_url = queue_url
@@ -40,6 +41,9 @@ class Worker:
         self._wait_time_s = wait_time_s
         self._drain_timeout_s = drain_timeout_s
         self._visibility_timeout_s = visibility_timeout_s
+        # Seconds to hold off receiving (e.g. every model's circuit is open): messages wait safely
+        # in SQS instead of being received, failed and retried against a known outage.
+        self._gate = gate
         self._stop = asyncio.Event()
         self._in_flight: set[asyncio.Task[None]] = set()
 
@@ -51,6 +55,11 @@ class Worker:
     async def run(self) -> None:
         log.info("worker_started", concurrency=self._concurrency)
         while not self._stop.is_set():
+            paused_for = self._gate() if self._gate is not None else 0.0
+            if paused_for > 0:
+                log.info("worker_paused", resume_in_s=round(paused_for, 1))
+                await self._sleep_unless_stopped(min(paused_for, 30.0))
+                continue
             free_slots = self._concurrency - len(self._in_flight)
             if free_slots <= 0:
                 await self._wait_for_slot_or_stop()

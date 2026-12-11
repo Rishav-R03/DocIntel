@@ -72,3 +72,25 @@ def emit_model_attempt(
         ThinkingTokens=thought_tokens or 0,
         CostUSD=float(cost_usd or 0),
     )
+
+
+def emit_circuit_state(model: str, state: object) -> None:
+    """``CircuitOpen`` = 1 while a model's breaker is OPEN, 0 otherwise (alarmed in Terraform)."""
+    if not _state["enabled"]:
+        return
+    log.info(
+        "circuit_state_metrics",
+        _aws={
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [
+                {
+                    "Namespace": NAMESPACE,
+                    "Dimensions": [["Env", "Model"], ["Env"]],
+                    "Metrics": [{"Name": "CircuitOpen", "Unit": "Count"}],
+                }
+            ],
+        },
+        Env=_state["env"],
+        Model=model,
+        CircuitOpen=1 if str(state) == "OPEN" else 0,
+    )

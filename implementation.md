@@ -34,6 +34,11 @@ Changes made during implementation. The sections below keep the original plan; w
 | 2026-12-10 | 5 | Audit replay via SQS (log line only as last resort); `attempt_id` UUIDv7 + unique constraint (migration 0002) | Idempotent replay; attempt numbers aren't unique across retries |
 | 2026-12-10 | 5 | Replay queue: 20 receives with 30 s–15 min backoff (job queue stays at 3) | Live drill: 9-min window lost an 11-min outage's audit to the DLQ |
 | 2026-12-10 | 5 | Cost metrics via CloudWatch EMF at call time; retention via EventBridge Scheduler + ECS task | Visible during DB outages; no extra service |
+| 2026-12-11 | 6 | Circuit breaker per model **per process** (in memory), not shared | No new hot-path dependency; per-model keeps the fallback usable |
+| 2026-12-11 | 6 | Stuck-job reaper in the worker behind a Postgres advisory lock; abandoned `PROCESSING` jobs fail (`PROCESSING_ABANDONED`) | No extra service; a worker-killing document must not be retried |
+| 2026-12-11 | 6 | `Idempotency-Key` async-only, per client, verified against document hash + schema (409 on mismatch); migration 0003 | Sync has no job to return; wrong replay is worse than an error |
+| 2026-12-11 | 6 | Task 6.4 (OpenTelemetry) deferred to Phase 7 | `request_id`/`job_id` correlation + event timeline suffice for one service; avoids ~6 dependencies now |
+| 2026-12-11 | 6 | Actions pinned to SHAs + Dependabot; alarms on 5xx **rate**, jobs DLQ and breaker → SNS | Mutable tags; count thresholds page on noise |
 
 ---
 ## Table of Contents

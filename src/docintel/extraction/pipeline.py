@@ -31,13 +31,14 @@ from docintel.domain.errors import (
     UpstreamUnavailableError,
 )
 from docintel.domain.ids import uuid7
+from docintel.extraction.breaker import CircuitBreaker, CircuitOpenError
 from docintel.extraction.confidence import ValidityScore, score
 from docintel.extraction.gemini_client import GeminiCallError, GeminiClient, GeminiResponse
 from docintel.extraction.model_profiles import thinking_level_for
 from docintel.extraction.pricing import UnknownModelPriceError, cost_usd
 from docintel.extraction.prompts import SYSTEM_INSTRUCTION, prompt_version, repair_prompt
 from docintel.extraction.resilience import DeadlineExceededError, RetryPolicy, with_retries
-from docintel.metrics import emit_model_attempt
+from docintel.metrics import emit_circuit_state, emit_model_attempt
 from docintel.schemas.common import Extracted, ExtractionWarning
 from docintel.schemas.registry import SchemaSpec
 
@@ -130,6 +131,7 @@ class ExtractionPipeline:
         fallback_model: str | None = None,
         fallback_policy: RetryPolicy | None = None,
         primary_budget_share: float = 0.5,
+        breakers: dict[str, CircuitBreaker] | None = None,
     ) -> None:
         self._gemini = gemini
         self._retry_policy = retry_policy  # primary model
@@ -139,6 +141,19 @@ class ExtractionPipeline:
         self._models = [gemini.model]
         if fallback_model and fallback_model != gemini.model:
             self._models.append(fallback_model)
+        # One breaker per model, shared by every request in this process.
+        self._breakers = breakers if breakers is not None else {}
+        for model in self._models:
+            self._breakers.setdefault(model, CircuitBreaker(model, on_change=emit_circuit_state))
+
+    def blocked_for(self) -> float:
+        """Seconds until *some* model accepts calls (0 if one does now). The worker waits this
+        long before pulling more jobs, so they sit safely in SQS during a full provider outage."""
+        return min(self._breakers[m].blocked_for() for m in self._models)
+
+    @property
+    def breakers(self) -> dict[str, CircuitBreaker]:
+        return self._breakers
 
     async def run(
         self,
@@ -233,6 +248,14 @@ class ExtractionPipeline:
                     on_failure=self._failure_recorder(attempts, version, model, spec.schema_id),
                 )
                 return response, index
+            except CircuitOpenError as exc:
+                # Known-down model: skip it without spending an attempt (or quota) on it.
+                if has_next:
+                    self._log_failover(model, self._models[index + 1], "circuit_open")
+                    continue
+                raise UpstreamUnavailableError(
+                    "The AI provider is unavailable (circuit open); please retry shortly."
+                ) from exc
             except DeadlineExceededError as exc:
                 if has_next and deadline - time.monotonic() >= policy.min_attempt_budget_s:
                     self._log_failover(model, self._models[index + 1], "deadline")
@@ -304,17 +327,29 @@ class ExtractionPipeline:
                 # Not the last resort: leave part of the budget for failover, so one hung
                 # attempt can't consume the whole deadline (observed: 60 s waits, then no time).
                 remaining = max(1.0, remaining * self._primary_budget_share)
-            return await self._gemini.generate(
-                document=document,
-                mime_type=mime_type,
-                system_instruction=SYSTEM_INSTRUCTION,
-                prompt=prompt,
-                json_schema=spec.json_schema,
-                thinking_level=thinking_level_for(model),
-                max_output_tokens=max_tokens,
-                timeout_s=remaining,
-                model=model,
-            )
+            breaker = self._breakers[model]
+            breaker.before_call()  # raises CircuitOpenError: handled by _call as a failover
+            outcome = "abandoned"  # cancelled mid-call: neither success nor failure
+            try:
+                response = await self._gemini.generate(
+                    document=document,
+                    mime_type=mime_type,
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    prompt=prompt,
+                    json_schema=spec.json_schema,
+                    thinking_level=thinking_level_for(model),
+                    max_output_tokens=max_tokens,
+                    timeout_s=remaining,
+                    model=model,
+                )
+                outcome = "success"
+                return response
+            except GeminiCallError as exc:
+                # Only availability failures trip the breaker; a 400 means the provider is up.
+                outcome = "failure" if exc.retryable else "success"
+                raise
+            finally:
+                breaker.record(outcome)
 
         return attempt
 

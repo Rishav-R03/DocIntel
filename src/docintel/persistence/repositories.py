@@ -25,6 +25,10 @@ class JobRepository:
     async def get(self, job_id: uuid.UUID) -> Job | None:
         return await self._session.get(Job, job_id)
 
+    async def find_by_idempotency_key(self, client_id: str | None, key: str) -> Job | None:
+        owner = Job.client_id == client_id if client_id is not None else Job.client_id.is_(None)
+        return await self._session.scalar(select(Job).where(Job.idempotency_key == key, owner))
+
     async def transition(
         self,
         job_id: uuid.UUID,

@@ -12,7 +12,7 @@ The plan lives in [implementation.md](../implementation.md) and the product requ
 | 3: Extraction engine & sync API | ✅ Complete; verified live on real Gemini. Primary-model latency and golden-set accuracy pending (provider overload, no labelled set) | [Phase 3](#phase-3-extraction-engine--sync-api) |
 | 4: Async processing & SSE | ✅ Complete; verified live on real Gemini. SSE load targets pending (Phase 8) | [Phase 4](#phase-4-async-processing--live-progress-sse) |
 | 5: Audit, cost & persistence | ✅ Complete; live outage drill passed. Dashboards/alarms written, not deployed | [Phase 5](#phase-5-audit-cost--persistence) |
-| 6: Reliability & security hardening | Not started | |
+| 6: Reliability & security hardening | ✅ Complete; verified on the live stack. OTel deferred (Phase 7), ZAP needs staging (Phase 8) | [Phase 6](#phase-6-reliability--security-hardening) |
 | 7: Production infra & CD | Not started | |
 | 8: Verification & UAT | Not started | |
 | 9: Launch & hypercare | Not started | |
@@ -865,3 +865,138 @@ A live outage drill. The replay queue reused the job queue's retry policy, 3 rec
 CloudWatch Embedded Metric Format turns a structured log line into metrics with no agent and no API call on the request path. They're emitted when the model call happens, not when it's saved, so cost is visible even during a database outage. Dimensions are low-cardinality on purpose: a job-ID dimension would create a billed metric per job.
 
 **Numbers to remember:** results copy 7-day lifecycle · replay backoff 30 s → 15 min, 20 receives ≈ 4 h · retention 90 days (jobs) / 395 days (audit), batches of 1,000 at 03:30 UTC · daily-spend alarm default $5 · 207 tests / 93 % coverage · live drill: 3 of 3 attempts recovered, $0.002379 exact.
+
+---
+
+## Phase 6: Reliability & Security Hardening
+
+### 6.1 Goal
+
+Make the service fail **fast and predictably** when its dependencies fail (NFR-03/04), make retries safe for clients (FR-14), make sure no job can stay unfinished forever, and close the supply-chain and secrets gaps before anything is deployed (NFR-06/07). Give on-call a page per alarm.
+
+### 6.2 What we built
+
+| Area | What exists now | Key files |
+|---|---|---|
+| Circuit breaker | Per-model, per-process. CLOSED → OPEN on 5 consecutive retryable failures **or** ≥ 50 % failures over ≥ 10 calls in 30 s; OPEN 30 s; HALF_OPEN lets 3 probes through. Injectable clock | [extraction/breaker.py](../src/docintel/extraction/breaker.py) |
+| Breaker in the pipeline | Open primary → straight to the fallback; all open → instant `503 UPSTREAM_UNAVAILABLE` with `Retry-After`. Only *retryable* errors count as failures | [extraction/pipeline.py](../src/docintel/extraction/pipeline.py) |
+| Worker gate | While every model is open, workers stop pulling from SQS (`worker_paused`), so queued jobs don't burn their 3 receives | [worker/runner.py](../src/docintel/worker/runner.py) |
+| Visibility | `/health/ready` gains a `gemini` check; `CircuitOpen` EMF metric on every transition | [health.py](../src/docintel/health.py), [metrics.py](../src/docintel/metrics.py) |
+| Stuck-job reaper | In every worker, every 5 min, behind a Postgres advisory lock. Idle async `STAGED` → re-enqueue (or `STUCK_EXPIRED` after 20 h); idle `PROCESSING`/`VALIDATING` → `PROCESSING_ABANDONED` | [maintenance/reaper.py](../src/docintel/maintenance/reaper.py) |
+| `Idempotency-Key` | Async only. Same key + same document + same schema → the original job (`Idempotent-Replayed: true`); different request → `409 IDEMPOTENCY_KEY_REUSED`; concurrent duplicates resolved by unique indexes. Migration `0003` adds the index for clients without `X-Client-Id` | [ingestion/service.py](../src/docintel/ingestion/service.py), [routes/extract.py](../src/docintel/api/routes/extract.py), [0003…](../migrations/versions/0003_idempotency_anonymous.py) |
+| Fuzzing | Seeded mutation fuzzing (bit flips, insertions, truncation, random chunk boundaries) of the multipart parser and PDF/image inspection: 1,050 inputs per run | [tests/unit/test_fuzz.py](../tests/unit/test_fuzz.py) |
+| Secrets | Gemini key injected into api + worker from Secrets Manager by the ECS **execution** role; the task role can't read secrets at all | [infra/envs/dev/main.tf](../infra/envs/dev/main.tf) |
+| Alerting | SNS topic (+ optional email) and alarms: API 5xx **rate**, jobs DLQ, model circuit open (plus the Phase 5 spend and replay-DLQ alarms). Every alarm names its runbook | [infra/modules/observability](../infra/modules/observability/main.tf) |
+| Supply chain | Every GitHub Action pinned to a commit SHA; Dependabot keeps the pins current | [.github/](../.github/) |
+| Runbooks | Gemini outage, DLQ redrive, DB degraded, stuck jobs, cost spike | [doc/runbooks/](runbooks/README.md) |
+| Tests | **233** (26 new), 93 % coverage | [test_breaker.py](../tests/unit/test_breaker.py), [test_hardening.py](../tests/integration/test_hardening.py), [test_fuzz.py](../tests/unit/test_fuzz.py) |
+
+### 6.3 Key decisions and trade-offs
+
+#### D1. Breaker per model, per process; in memory, not shared
+- **Decision:** Each api/worker process keeps its own breaker for each model. No Redis, no shared state.
+- **Why:**
+  - The breaker's job is to stop *this process* from wasting its threads and deadline on timeouts. Each process sees the provider's health just fine on its own: with even modest traffic, 5 consecutive failures arrive within seconds.
+  - Per model, not global: the main failure we've seen is the *primary* overloaded while Flash-Lite is fine. A global breaker would have turned a degraded service into an outage.
+  - A shared breaker adds a dependency to the hot path, and a new failure mode (what does the breaker do when Redis is down?).
+- **Cost:** N processes each pay 5 failures to learn about an outage, and probe independently. At our scale (a handful of tasks) that's ~20 wasted calls per outage. Accepted.
+
+#### D2. Only retryable errors trip the breaker
+- **Decision:** 429/5xx/timeouts count as failures. A 400 (bad request, our bug) or a schema-invalid response counts as a *success* for the breaker. A call abandoned because the caller's deadline ran out counts as neither.
+- **Why:** The breaker answers "is the provider healthy?", not "did my request work?". One customer uploading 50 broken documents must not cut off every other customer. Abandoned calls tell us nothing about the provider.
+- **Consequence:** a revoked API key (401) does **not** open the breaker. It's a configuration error, surfaced through 5xx alarms and the runbook, not something to retry around.
+
+#### D3. When every model is down, workers stop pulling work
+- **Decision:** The worker asks the pipeline "how long are all circuits blocked?" before each receive; if > 0 it sleeps (≤ 30 s, interruptible by SIGTERM) instead of receiving.
+- **Why:** Without the gate, a worker would receive a job, fail instantly on the open breaker, and burn one of its 3 receives. A 10-minute outage would then mark **every queued job FAILED**. With it, jobs simply wait in SQS (4-day retention) and drain when the provider recovers.
+- **Trade-off:** the gate is binary. If only the primary is open, workers keep pulling and use the fallback: accuracy dips, throughput doesn't.
+
+#### D4. Reaper inside the worker, guarded by an advisory lock
+- **Decision:** A loop in every worker process; `pg_try_advisory_xact_lock` means one instance does each run and the others skip. The lock is transaction-scoped, so a crash releases it.
+- **Alternatives:** a scheduled ECS task (like retention), or a dedicated service. Both add infrastructure to operate for a query that runs every 5 minutes.
+- **Thresholds:** "idle" = no event for 30 min: above the longest legitimate silence (15 min max retry backoff + 3 min visibility) and far above the 120 s job deadline. Give-up at 20 h: just before the staged document expires (S3 lifecycle, ~1 day).
+
+#### D5. Abandoned in-flight jobs fail; they are not retried
+- **Found while writing the stuck-jobs runbook:** the first reaper only handled `STAGED`. But if a worker is **killed** mid-job on every delivery (OOM on one document), the handler never reaches its "mark FAILED on the last receive" code, SQS moves the message to the DLQ, and the job stays `PROCESSING` forever.
+- **Decision:** idle `PROCESSING`/`VALIDATING` → `FAILED (PROCESSING_ABANDONED)`.
+- **Why not re-enqueue:** the fresh message couldn't claim a `PROCESSING` job anyway (claim needs receive count > 1), and the likely cause is a document that kills workers: retrying it crashes more workers. The client can resubmit; the runbook says how to find the cause.
+- **Lesson:** writing the runbook ("what does the operator see when…?") is a design review. It found a state the code could never leave.
+
+#### D6. Idempotency keyed on (client, key), verified against the request
+- **Decision:** The key is scoped per `X-Client-Id` (two clients can't collide or probe each other's keys). A replay is only honoured if the **document hash and schema** match; otherwise `409`. Async only: sync has no job to return later, and a sync retry should just run again.
+- **Race:** two identical requests at once both miss the lookup and both insert; the unique index rejects one. The loser deletes its staged object and returns the winner's job. Postgres treats NULLs as distinct in unique indexes, so clients without an ID needed a separate **partial** index (`WHERE client_id IS NULL`), migration `0003`.
+- **Cost:** keys never expire (the jobs table *is* the key store). Retention deletes jobs after 90 days, and the key with them. Simple, but it means "replay window = 90 days", which is documented.
+
+#### D7. Alarm on rates and persistence, not single events
+- **5xx:** `IF(requests ≥ 20, 100 × 5xx / requests, 0) > 5 %` in 3 of 5 minutes. A count threshold either pages at night for 3 errors in 5 requests or misses a real incident at peak. Includes ALB-generated 5xx (no healthy targets), which the app never sees.
+- **Breaker:** `CircuitOpen` is only emitted on *transitions*, so the metric is sparse. In a sustained outage the breaker cycles OPEN → HALF_OPEN → OPEN every ~30 s, keeping the per-minute max at 1; a single blip doesn't reach 3 of 5 minutes. Missing data = not breaching.
+- **SNS unencrypted:** CloudWatch can't publish to a topic encrypted with the AWS-managed `aws/sns` key, alarm payloads carry no customer data, and a CMK per env costs money for nothing. Written down so nobody "fixes" it into a silent alarm path.
+
+#### D8. Pin actions to SHAs, let a bot bump them
+- **Decision:** `uses: actions/checkout@<40-char SHA> # v4` everywhere; Dependabot opens grouped weekly PRs.
+- **Why:** a tag is mutable. Whoever controls an action's repo (or compromises it, as in the 2025 `tj-actions` incident) can move `v4` to malicious code that then runs with our OIDC deploy role. A SHA can't be moved. Without Dependabot, pins rot and you miss security fixes, which is why both go together.
+
+#### D9. OpenTelemetry deferred
+- **Decision:** Planned task 6.4 (end-to-end tracing) is deferred to Phase 7.
+- **Why:** it adds ~6 dependencies (SDK, exporters, 4 instrumentations) for a question we can already answer: every log line carries `request_id`, worker lines carry `job_id`, and the job's event timeline gives per-stage timings. The value of tracing shows up with multiple services and real traffic; we have neither yet, and dependencies have a cost (CVE surface, image size, slow local network).
+
+### 6.4 Problems we hit (and how we solved them)
+
+| # | Problem | Root cause | Fix / lesson |
+|---|---|---|---|
+| P1 | Jobs frozen in `PROCESSING` had no way out | Reaper only covered `STAGED`; a worker killed on every delivery never runs its final-receive handling | `PROCESSING_ABANDONED` rule + integration test (D5). Found by writing the runbook |
+| P2 | Live check: DB still at revision `0002` after the restart | `migrate` is its own compose image, and only `api`/`worker` were rebuilt | Rebuilt `migrate`; `0003` applied. **Lesson:** verify the schema version, not just "the migration container exited 0" |
+| P3 | Runbooks had wrong details: `/v1/…` paths, `cost_usd`, `status_code` | Written from memory | Every runbook query was run against the real schema and every path checked against the routers before closing the phase. **Lesson:** a runbook command that fails during an incident is worse than none |
+| P4 | Fuzz test lint failures (S311, SIM105) | `random` flagged as insecure | `noqa` with a reason: reproducible fuzzing needs a seeded PRNG, not a CSPRNG |
+
+### 6.5 Verification evidence
+
+| Check | Result |
+|---|---|
+| ruff, `mypy --strict` (65 files) | Clean |
+| Tests | **233 passed**, 93 % coverage |
+| Breaker state machine (fake clock) | Opens on consecutive and ratio rules; calls older than 30 s leave the window; OPEN → HALF_OPEN after 30 s; 3 probes close; a probe failure re-opens; an abandoned probe frees its slot |
+| Breaker in pipeline | Open primary → fallback with no primary call; all open → instant 503; 400s don't trip it |
+| Worker gate | Intake pauses while blocked and resumes after |
+| Reaper (real Postgres + moto) | Stuck job re-enqueued; backing-off job untouched; expired → `STUCK_EXPIRED`; abandoned `PROCESSING` → `PROCESSING_ABANDONED` and **not** re-enqueued; running job untouched; second instance skips while the lock is held |
+| Idempotency (integration) | Replay with/without client ID; 409 on different document; 400 for sync/malformed; forced race loses cleanly (one job, staged object cleaned) |
+| Fuzz | 1,050 mutated inputs: only documented 4xx errors, each < 2 s |
+| **Live stack** | Migration `0003` applied (partial index present); `/health/ready` includes `gemini`; first POST 202, replay **same job ID** + `Idempotent-Replayed: true`, different doc 409, sync + key 400; the job **COMPLETED** on real Gemini (primary timeout → retry; $0.0015) |
+| Runbook SQL | Both queries executed against the live schema |
+| Terraform | fmt clean; `validate` OK (secrets injection, SNS, 3 new alarms) |
+
+### 6.6 Phase 6 exit criteria
+
+| Criterion | Status |
+|---|---|
+| Breaker opens and recovers as specified (simulated time) | ✅ |
+| Every row of the degradation matrix verified by an automated test | 🟡 Gemini (429/503/timeout/open), DB down, S3 copy, SQS publish failure covered; S3 throttling and SQS-receive outages are covered by retry code but not by a dedicated fault-injection test |
+| Zero HIGH/CRITICAL from ZAP, Trivy, bandit, pip-audit | 🟡 bandit (ruff `S`), pip-audit and Trivy run in CI; **ZAP needs a deployed staging** (Phase 8) |
+| Threat-model mitigations implemented or ticketed | 🟡 Implemented: upload limits + fuzzing, TLS-only S3/RDS, KMS, least-privilege roles, read-only non-root containers, pinned actions, secrets via execution role. The STRIDE document itself (task 0.8) is still unwritten |
+
+### 6.7 Known limitations carried forward
+
+- **OpenTelemetry tracing** deferred (D9). **Phase 7.**
+- ZAP baseline scan needs a deployed environment. **Phase 8.**
+- Breaker state is per process (D1); fine for a few tasks, revisit if we run dozens.
+- Idempotency keys live 90 days (with the job), not the 24 h common in public APIs.
+- Alarms and SNS are written and validated, not deployed (no AWS account yet).
+
+### 6.8 Likely interview questions, with answers
+
+**"How does your service behave when the LLM provider goes down?"**
+Each process has a circuit breaker per model. After 5 straight failures, or half of the last 10+ calls in 30 seconds, it opens: requests skip the primary and go straight to the fallback model, so we degrade on accuracy rather than availability. If every model is open, sync requests get an instant 503 with Retry-After instead of hanging for 30 seconds, and workers stop pulling jobs from the queue so nothing burns its retries; the jobs just wait. After 30 seconds, three probe requests decide whether to close. There's an alarm for a breaker that keeps opening, and a runbook that starts with "don't restart the tasks".
+
+**"Why doesn't a 400 trip the breaker?"**
+The breaker measures provider health, not request success. If a bad request counted, one customer sending broken files could cut everyone off. Only retryable failures (429, 5xx, timeouts) count, and calls abandoned because the client's deadline ran out don't count at all.
+
+**"How do you implement idempotency keys?"**
+The key is stored on the job, unique per client. On a repeat, we return the original job, but only if the document hash and schema match; reusing a key for a different request is a 409, because silently returning the wrong job is worse than an error. Two identical requests at the same instant both pass the lookup, so the unique index is the real guard: the loser catches the violation, cleans up its staged file and returns the winner's job. A Postgres detail: NULLs are distinct in unique indexes, so clients without an ID needed a separate partial index.
+
+**"How do you make sure jobs never get stuck?"**
+A reaper runs in every worker every 5 minutes, but a Postgres advisory lock means only one does the work. A job queued but idle for 30 minutes (longer than any legitimate backoff) is re-enqueued, which is safe because claiming a job is compare-and-set. A job frozen mid-processing is failed rather than retried, because the likely cause is a document that crashes the worker. I found that second case while writing the runbook, not in testing: asking "what would the on-call engineer see?" turned up a state the code could never leave.
+
+**"What's your supply-chain story for CI?"**
+Every third-party action is pinned to a commit SHA, because tags are mutable: if an action's repo is compromised, a moved tag runs attacker code with our deploy credentials. Dependabot bumps the pins weekly so we still get fixes. Plus gitleaks, pip-audit with hashes, Trivy on the image, and OIDC instead of stored AWS keys.
+
+**Numbers to remember:** breaker 5 consecutive / 50 % of ≥ 10 in 30 s · open 30 s · 3 probes · reaper every 5 min, idle 30 min, give up 20 h · 5xx alarm > 5 % with ≥ 20 req/min, 3 of 5 min · 1,050 fuzz inputs/run · 233 tests / 93 % coverage.

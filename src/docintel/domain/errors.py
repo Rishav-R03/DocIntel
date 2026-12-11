@@ -31,6 +31,7 @@ class ErrorCode(StrEnum):
     SYNC_CAPACITY_EXHAUSTED = "SYNC_CAPACITY_EXHAUSTED"
     # jobs / infrastructure
     JOB_NOT_FOUND = "JOB_NOT_FOUND"
+    IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED"
     DEPENDENCY_UNAVAILABLE = "DEPENDENCY_UNAVAILABLE"
 
 
@@ -107,6 +108,14 @@ class JobNotFoundError(DocIntelError):
     code = ErrorCode.JOB_NOT_FOUND
     status_code = HTTPStatus.NOT_FOUND
     title = "Job not found"
+
+
+class IdempotencyKeyReusedError(DocIntelError):
+    """Same key, different request: almost always a client bug, so refuse loudly."""
+
+    code = ErrorCode.IDEMPOTENCY_KEY_REUSED
+    status_code = HTTPStatus.CONFLICT
+    title = "Idempotency key reused with a different request"
 
 
 class DependencyUnavailableError(DocIntelError):

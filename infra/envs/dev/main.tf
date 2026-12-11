@@ -65,8 +65,9 @@ module "alb" {
 }
 
 # Container only: the value is set out of band (`aws secretsmanager put-secret-value`) so it never
-# lands in Terraform state. Injected into tasks from Phase 3, once it holds a value; ECS refuses
-# to start a task whose referenced secret has no value.
+# lands in Terraform state. Injected into the api and worker tasks below. ECS refuses to start a
+# task whose referenced secret has no value, so put the value BEFORE the first apply that deploys
+# tasks (README "Deploying to AWS"). Rotation = put a new value + force a new deployment.
 resource "aws_secretsmanager_secret" "gemini_api_key" {
   name                    = "${local.name}/gemini-api-key"
   recovery_window_in_days = 7
@@ -93,9 +94,13 @@ locals {
 
   # ECS resolves JSON keys inside the RDS-managed secret: <arn>:<json-key>::
   app_secrets = {
-    DOCINTEL_DB_USER     = "${local.db_secret}:username::"
-    DOCINTEL_DB_PASSWORD = "${local.db_secret}:password::"
+    DOCINTEL_DB_USER        = "${local.db_secret}:username::"
+    DOCINTEL_DB_PASSWORD    = "${local.db_secret}:password::"
+    DOCINTEL_GEMINI_API_KEY = aws_secretsmanager_secret.gemini_api_key.arn
   }
+  # Only the execution role (which pulls the image and injects secrets) can read these; the task
+  # role the application code runs as cannot call Secrets Manager at all.
+  app_secret_arns = [local.db_secret, aws_secretsmanager_secret.gemini_api_key.arn]
 }
 
 data "aws_iam_policy_document" "api" {
@@ -164,7 +169,7 @@ module "api" {
   port                      = 8000
   environment               = local.app_environment
   secrets                   = local.app_secrets
-  secret_arns               = [local.db_secret]
+  secret_arns               = local.app_secret_arns
   task_role_policy_json     = data.aws_iam_policy_document.api.json
   target_group_arn          = module.alb.target_group_arn
   ingress_security_group_id = module.alb.security_group_id
@@ -190,7 +195,7 @@ module "worker" {
   command               = ["python", "-m", "docintel.worker"]
   environment           = local.app_environment
   secrets               = local.app_secrets
-  secret_arns           = [local.db_secret]
+  secret_arns           = local.app_secret_arns
   task_role_policy_json = data.aws_iam_policy_document.worker.json
   capacity_provider     = "FARGATE_SPOT" # dev: interruptions are fine, SQS redelivers
   desired_count         = 1
@@ -294,6 +299,8 @@ module "observability" {
   region               = var.region
   environment          = var.environment
   daily_cost_alarm_usd = var.daily_cost_alarm_usd
-  alarm_topic_arn      = var.alarm_topic_arn
+  alarm_email          = var.alarm_email
   replay_dlq_name      = module.audit_replay_queue.dlq_name
+  jobs_dlq_name        = module.jobs_queue.dlq_name
+  alb_arn_suffix       = module.alb.arn_suffix
 }

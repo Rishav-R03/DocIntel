@@ -17,7 +17,13 @@ from docintel.aws import client_kwargs, create_session
 from docintel.extraction.factory import build_pipeline
 from docintel.extraction.gemini_client import create_genai_client
 from docintel.extraction.pipeline import ExtractionPipeline
-from docintel.health import DatabaseCheck, EventListenerCheck, HealthCheck, S3BucketCheck
+from docintel.health import (
+    DatabaseCheck,
+    EventListenerCheck,
+    HealthCheck,
+    ModelCircuitCheck,
+    S3BucketCheck,
+)
 from docintel.ingestion.service import IngestionService
 from docintel.ingestion.staging import DocumentStore
 from docintel.messaging import AuditReplayQueue, JobQueue
@@ -76,6 +82,7 @@ async def build_resources(
                         DatabaseCheck(engine),
                         S3BucketCheck(s3, settings.s3_bucket),
                         EventListenerCheck(events),
+                        *((ModelCircuitCheck(pipeline),) if pipeline is not None else ()),
                     ),
                     session_factory=session_factory,
                     ingestion=ingestion,

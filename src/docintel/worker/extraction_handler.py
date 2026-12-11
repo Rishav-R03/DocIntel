@@ -91,6 +91,10 @@ class ExtractionHandler:
         self._store = store
         self._pipeline = pipeline
 
+    def blocked_for(self) -> float:
+        """Worker gate: > 0 while every model's circuit breaker is open."""
+        return self._pipeline.blocked_for() if self._pipeline is not None else 0.0
+
     async def handle(self, message: Mapping[str, Any]) -> None:
         # An unparseable body raises: after max receives SQS moves it to the DLQ, where it is kept
         # for inspection instead of being silently dropped.

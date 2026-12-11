@@ -28,6 +28,7 @@ class EventStage(StrEnum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     RETRY_SCHEDULED = "RETRY_SCHEDULED"  # async: transient failure, job back in the queue
+    REQUEUED = "REQUEUED"  # reaper: job was stuck in STAGED with no message; re-enqueued
 
 
 ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {

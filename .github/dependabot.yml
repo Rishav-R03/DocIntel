@@ -1,0 +1,15 @@
+# Actions are pinned to commit SHAs (a moved tag cannot change what runs); Dependabot keeps the
+# pins current and its PRs go through the same CI as any other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

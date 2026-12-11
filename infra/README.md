@@ -33,11 +33,14 @@ Requires Terraform ≥ 1.11 and AWS provider ~> 6.0. There's no local install ne
    | `API_SECURITY_GROUP_ID` | `api_security_group_id` |
    | `API_BASE_URL` | `https://<alb_dns_name or your DNS record>` |
 
-5. **Gemini key** (needed from Phase 3), set out of band so it never enters Terraform state:
+5. **Gemini key** (required: it's injected into the api and worker tasks, and ECS won't start a task whose secret has no value). Set it out of band so it never enters Terraform state, and from a file so it never enters shell history:
    ```bash
-   aws secretsmanager put-secret-value --secret-id "$(terraform output -raw gemini_secret_arn)" --secret-string '<key>'
+   aws secretsmanager put-secret-value --secret-id "$(terraform output -raw gemini_secret_arn)" --secret-string file://gemini.key
+   rm gemini.key
    ```
-6. Push to `main`. CI runs, then `deploy.yml` builds the image, runs migrations as a one-off task, and rolls out both services.
+   Rotation: put a new value, then `aws ecs update-service --force-new-deployment` for both services (tasks read secrets at start).
+6. **Alarms** go to the SNS topic `docintel-<env>-alarms`. Set `alarm_email` (and confirm the subscription email) or subscribe your pager to the topic. Each alarm's description links its runbook in [doc/runbooks/](../doc/runbooks/README.md).
+7. Push to `main`. CI runs, then `deploy.yml` builds the image, runs migrations as a one-off task, and rolls out both services.
 
 ## Ownership split
 

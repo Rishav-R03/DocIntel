@@ -123,6 +123,23 @@ class SyncExtractionResponse(BaseModel):
         )
 
 
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+
+
+def _idempotency_key(request: Request, mode: str) -> str | None:
+    raw = request.headers.get(IDEMPOTENCY_HEADER)
+    if raw is None:
+        return None
+    if mode == "sync":
+        raise InvalidRequestError(
+            "Idempotency-Key is supported for mode=async; a sync retry is simply a new request."
+        )
+    key = safe_id(raw)
+    if key is None:
+        raise InvalidRequestError("Idempotency-Key must be 1-128 characters of [A-Za-z0-9._:-].")
+    return key
+
+
 @router.post(
     "/extract",
     status_code=202,
@@ -130,7 +147,7 @@ class SyncExtractionResponse(BaseModel):
     responses={
         200: {"model": SyncExtractionResponse, "description": "mode=sync: extraction result"},
         202: {"model": SubmitResponse, "description": "mode=async: job accepted"},
-        **problem_responses(400, 413, 415, 422, 429, 502, 503, 504),
+        **problem_responses(400, 409, 413, 415, 422, 429, 502, 503, 504),
     },
 )
 async def extract(
@@ -157,19 +174,27 @@ async def extract(
         schema = get_schema(schema_id)
         request_id = structlog.contextvars.get_contextvars()["request_id"]
         client_id = safe_id(request.headers.get(CLIENT_ID_HEADER))
+        idempotency_key = _idempotency_key(request, mode)
+        replayed = False
         if mode == "sync":
             job, outcome = await resources.ingestion.extract_sync(
                 upload, schema, request_id=request_id, client_id=client_id
             )
         else:
-            job = await resources.ingestion.submit_async(
-                upload, schema, request_id=request_id, client_id=client_id
+            job, replayed = await resources.ingestion.submit_async(
+                upload,
+                schema,
+                request_id=request_id,
+                client_id=client_id,
+                idempotency_key=idempotency_key,
             )
     finally:
         upload.close()
 
     status_url = request.app.url_path_for("get_job", job_id=str(job.id))
     response.headers["Location"] = status_url
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
     if mode == "sync":
         response.status_code = 200
         return SyncExtractionResponse.build(

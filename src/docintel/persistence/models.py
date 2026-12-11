@@ -53,6 +53,13 @@ class Job(Base):
     __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012
     __table_args__ = (
         UniqueConstraint("client_id", "idempotency_key"),
+        # NULL client ids are distinct to the constraint above; this covers anonymous callers.
+        Index(
+            "uq_jobs_idempotency_key_anonymous",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("client_id IS NULL AND idempotency_key IS NOT NULL"),
+        ),
         Index("ix_jobs_status_created", "status", "created_at"),
         Index("ix_jobs_sha", "payload_sha256"),
     )

@@ -126,7 +126,13 @@ curl.exe -N http://localhost:8000/api/v1/jobs/<job_id>/stream    # live stages (
 
 Optional request headers:
 - `X-Request-Id` is echoed back on the response and appears in every log line.
-- `X-Client-Id` scopes job visibility: a job submitted with one client id is invisible to others.
+- `X-Client-Id` scopes job visibility: a job submitted with one client id is invisible to others (send it on `GET` too).
+- `Idempotency-Key` (async only) makes a submission safe to retry: repeating it with the same document and schema returns the original job with `Idempotent-Replayed: true`; reusing the key for a different request returns `409 IDEMPOTENCY_KEY_REUSED`.
+
+```bash
+curl.exe -X POST "http://localhost:8000/api/v1/extract" -H "Idempotency-Key: order-1234" \
+  -F "file=@invoice.pdf" -F "schema_id=invoice.v1"
+```
 
 Errors are always [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json` with a stable `code` field, for example `UNSUPPORTED_MEDIA_TYPE`, `PAYLOAD_TOO_LARGE`, `PDF_ENCRYPTED` or `UPSTREAM_UNAVAILABLE`.
 
@@ -177,6 +183,8 @@ docker compose down -v     # stop and delete all local data (fresh database next
 | Edited `.env` but nothing changed | Containers read `.env` only when created: `docker compose up -d --force-recreate api`. |
 | `gemini_failover` in the logs | The primary model was unavailable, so the request moved to `DOCINTEL_GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`; set it to an empty value to disable). |
 | `live` service: `pull access denied for docintel-dev` | Build the dev image first: `docker compose --profile test build test`. |
+| New migration not applied after pulling code | `migrate` has its own image: rebuild all three with `docker compose up -d --build`, not only `api worker`. Check with `docker compose exec postgres psql -U docintel -tAc "select version_num from alembic_version"`. |
+| `worker_paused` in the logs | Every model's circuit breaker is open (Gemini failing); the worker waits instead of failing queued jobs. See [doc/runbooks/gemini-outage.md](doc/runbooks/gemini-outage.md). |
 | Images vanished after a Docker Desktop update | Rebuild with the two commands in §2. Your `.env` and the code are unaffected. |
 | `curl.exe: (26) Failed to open/read local data` in Git Bash | Git Bash path conversion. Run from the file's folder with a relative path, or set `MSYS_NO_PATHCONV=1`. |
 | Shell scripts fail with `\r: command not found` | CRLF line endings. The repo's `.gitattributes` forces LF; re-clone or run `git add --renormalize .`. |
@@ -209,13 +217,15 @@ Inside compose, values set in `docker-compose.yml` take precedence over `.env`, 
 | `src/docintel/ingestion/` | Streaming upload parser, document inspection, S3 staging, submission service |
 | `src/docintel/extraction/` | Gemini adapter, retry policy, pipeline, confidence scoring, pricing, prompts |
 | `src/docintel/schemas/` | Extraction schemas (wire + domain models, business rules) and the registry |
-| `src/docintel/worker/` | SQS consumer (`python -m docintel.worker`) |
+| `src/docintel/worker/` | SQS consumers (`python -m docintel.worker`): jobs + audit replay |
+| `src/docintel/maintenance/` | Retention (nightly task) and the stuck-job reaper (runs in the worker) |
 | `src/docintel/persistence/` | SQLAlchemy async engine, ORM models, repositories |
 | `src/docintel/domain/` | Job states, IDs, queue messages, typed error codes |
 | `migrations/` | Alembic (hand-written; drift-checked against models in tests) |
 | `infra/` | Terraform modules + `envs/dev` ([infra/README.md](infra/README.md)) |
 | `scripts/` | `deploy_ecs.sh` (CI deploy), `bootstrap_local.py`, `live_smoke.py` |
 | `tests/` | `unit/`, `integration/` (real Postgres + moto), `contract/` (OpenAPI snapshot) |
+| `doc/` | [Engineering journal](doc/engineering-journal.md) and on-call [runbooks](doc/runbooks/README.md) |
 
 ## Configuration
 

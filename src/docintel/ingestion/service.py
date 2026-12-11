@@ -32,12 +32,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from docintel.aws import AWS_ERRORS
 from docintel.domain.errors import (
     DependencyUnavailableError,
     DocIntelError,
+    IdempotencyKeyReusedError,
     SyncCapacityExhaustedError,
     UpstreamUnavailableError,
 )
@@ -313,7 +315,15 @@ class IngestionService:
         *,
         request_id: str,
         client_id: str | None,
-    ) -> Job:
+        idempotency_key: str | None = None,
+    ) -> tuple[Job, bool]:
+        """Returns ``(job, replayed)``: ``replayed`` is True when ``idempotency_key`` matched an
+        earlier identical submission, whose job is returned instead of creating (and paying for)
+        a new one."""
+        if idempotency_key is not None:
+            existing = await self._find_by_key(client_id, idempotency_key)
+            if existing is not None:
+                return self._check_same_request(existing, upload, schema), True
         uploaded_at = _now()
         info = await self._inspect(upload, schema)
         job_id = uuid7()
@@ -329,9 +339,21 @@ class IngestionService:
                 client_id=client_id,
                 at=uploaded_at,
             )
+            job.idempotency_key = idempotency_key
             await self._stage(job.s3_key, upload, job_id=job_id, schema_id=schema.schema_id)
             staged_at = _now()
-            await self._persist(job, uploaded_at=uploaded_at, staged_at=staged_at)
+            try:
+                await self._persist(job, uploaded_at=uploaded_at, staged_at=staged_at)
+            except IntegrityError:
+                await self._discard_staged(job.s3_key)
+                if idempotency_key is None:
+                    raise  # some other constraint: a bug, surface it
+                # Lost a race with a concurrent request carrying the same key: the unique
+                # constraint decided. Return the winner's job.
+                winner = await self._find_by_key(client_id, idempotency_key)
+                if winner is None:
+                    raise
+                return self._check_same_request(winner, upload, schema), True
             await self._enqueue(job, request_id=request_id)
 
             log.info(
@@ -341,7 +363,21 @@ class IngestionService:
                 size_bytes=upload.size_bytes,
                 page_count=info.page_count,
             )
-            return job
+            return job, False
+
+    async def _find_by_key(self, client_id: str | None, key: str) -> Job | None:
+        with database_errors_as_unavailable():
+            async with self._session_factory() as session:
+                return await JobRepository(session).find_by_idempotency_key(client_id, key)
+
+    @staticmethod
+    def _check_same_request(existing: Job, upload: UploadedDocument, schema: SchemaSpec) -> Job:
+        if (existing.payload_sha256, existing.schema_id) != (upload.sha256, schema.schema_id):
+            raise IdempotencyKeyReusedError(
+                "This Idempotency-Key was already used for a different document or schema."
+            )
+        log.info("idempotent_replay", job_id=str(existing.id))
+        return existing
 
     async def _stage(
         self, key: str, upload: UploadedDocument, *, job_id: uuid.UUID, schema_id: str

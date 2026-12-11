@@ -56,6 +56,7 @@
           "EXTRACTION_TIMEOUT",
           "SYNC_CAPACITY_EXHAUSTED",
           "JOB_NOT_FOUND",
+          "IDEMPOTENCY_KEY_REUSED",
           "DEPENDENCY_UNAVAILABLE"
         ],
         "title": "ErrorCode",
@@ -756,6 +757,16 @@
               }
             },
             "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "413": {
             "content": {

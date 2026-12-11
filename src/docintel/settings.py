@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     audit_retention_days: int = Field(default=395, ge=30)  # llm_call_audit: 13 months of cost
     retention_batch_size: int = Field(default=1000, ge=1)
 
+    # ---- stuck-job reaper (runs inside the worker; advisory lock = one instance at a time)
+    reaper_interval_s: float = Field(default=300.0, gt=0)
+    reaper_stuck_after_s: float = Field(default=1800.0, gt=0)  # > 15 min backoff + visibility
+    reaper_give_up_after_s: float = Field(default=72_000.0, gt=0)  # 20 h: before source expiry
+
     # ---- live progress (SSE)
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
     sse_max_duration_s: float = Field(default=600.0, gt=0)

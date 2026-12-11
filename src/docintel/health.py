@@ -61,6 +61,19 @@ class EventListenerCheck:
             raise ConnectionError("event listener not connected")
 
 
+class ModelCircuitCheck:
+    """Unavailable while every model's circuit breaker is open (sync extraction would 503)."""
+
+    name = "gemini"
+
+    def __init__(self, pipeline: Any) -> None:
+        self._pipeline = pipeline
+
+    async def __call__(self) -> None:
+        if self._pipeline.blocked_for() > 0:
+            raise ConnectionError("all model circuits open")
+
+
 async def _run_one(check: HealthCheck, timeout_s: float) -> CheckResult:
     start = time.perf_counter()
     try:

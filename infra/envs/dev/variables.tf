@@ -34,8 +34,8 @@ variable "daily_cost_alarm_usd" {
   default     = 5
 }
 
-variable "alarm_topic_arn" {
-  description = "SNS topic for alarms (on-call routing arrives in Phase 6). Null = alarm state only."
+variable "alarm_email" {
+  description = "On-call address subscribed to the alarm SNS topic. Null = topic only (subscribe a pager later)."
   type        = string
   default     = null
 }

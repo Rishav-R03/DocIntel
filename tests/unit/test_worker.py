@@ -191,3 +191,23 @@ def test_async_retry_backoff() -> None:
     from docintel.worker.extraction_handler import retry_delay_s
 
     assert [retry_delay_s(n) for n in (1, 2, 3, 4, 10)] == [30, 60, 120, 240, 900]
+
+
+async def test_gate_pauses_intake_while_closed_off() -> None:
+    """While every model's circuit is open, messages stay in SQS instead of being received."""
+    blocked = {"for": 0.3}
+    sqs = FakeSQS([[_msg(1)]])
+    worker = Worker(
+        sqs=sqs,
+        queue_url=QUEUE,
+        handler=RecordingHandler(),
+        concurrency=2,
+        gate=lambda: blocked["for"],
+    )
+    run = asyncio.create_task(worker.run())
+    await asyncio.sleep(0.1)
+    assert sqs.receive_calls == 0  # paused: nothing pulled
+    blocked["for"] = 0.0
+    await _until(lambda: sqs.deleted == ["r1"], within_s=2)
+    worker.request_stop()
+    await asyncio.wait_for(run, timeout=1)
