@@ -27,7 +27,7 @@ crash.log
 backend.hcl
 *.backend.hcl
 
-# Load-test output (record conclusions in doc/engineering-journal.md)
+# Load-test output (raw k6 summaries)
 loadtest/results/
 
 # IDE / OS
@@ -35,3 +35,7 @@ loadtest/results/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Personal notes (kept locally, not published)
+doc/engineering-journal.md
+doc/interview-guide.md

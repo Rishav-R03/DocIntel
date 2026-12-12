@@ -12,7 +12,7 @@
 
 ## Revision log
 
-Changes made during implementation. The sections below keep the original plan; where they conflict, this log and the [engineering journal](doc/engineering-journal.md) win.
+Changes made during implementation. The sections below keep the original plan; where they conflict, this log wins.
 
 | Date | Phase | Change | Why |
 |---|---|---|---|

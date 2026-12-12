@@ -3,8 +3,8 @@
 Headless microservice that turns PDFs and images (invoices, financial statements, contracts, scans) into schema-validated JSON with field-level confidence scores, using Gemini.
 
 - Product requirements: [product.md](product.md)
-- Implementation plan (SDLC, design, phases): [implementation.md](implementation.md)
-- Phase-by-phase engineering journal (decisions and trade-offs): [doc/engineering-journal.md](doc/engineering-journal.md)
+- Implementation plan (SDLC, design, phases, revision log): [implementation.md](implementation.md)
+- API guide: [doc/api/README.md](doc/api/README.md) · Runbooks: [doc/runbooks/README.md](doc/runbooks/README.md)
 
 **Status:**
 
@@ -245,7 +245,7 @@ Inside compose, values set in `docker-compose.yml` take precedence over `.env`, 
 | `infra/` | Terraform: `shared/` (per account), `stack/` + `envs/<env>.tfvars` (dev/staging/prod), modules ([infra/README.md](infra/README.md)) |
 | `scripts/` | `deploy_ecs.sh` (CI deploy: snapshot, migrate, canary), `e2e_check.py` (staging gate), `rds_restore_drill.sh`, `check_tfvars.sh`, `bootstrap_local.py`, `live_smoke.py` |
 | `tests/` | `unit/`, `integration/` (real Postgres + moto), `contract/` (OpenAPI snapshot) |
-| `doc/` | [Engineering journal](doc/engineering-journal.md) and on-call [runbooks](doc/runbooks/README.md) |
+| `doc/` | [API docs](doc/api/README.md) and on-call [runbooks](doc/runbooks/README.md) |
 
 ## Configuration
 
