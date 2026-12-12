@@ -1,0 +1,1135 @@
+{
+  "documents": 10,
+  "failed_documents": 0,
+  "critical_accuracy": 1.0,
+  "field_accuracy": {
+    "invoice_number": 1.0,
+    "invoice_date": 1.0,
+    "due_date": 1.0,
+    "currency": 1.0,
+    "vendor_name": 1.0,
+    "vendor_tax_id": 1.0,
+    "customer_name": 1.0,
+    "subtotal": 1.0,
+    "tax_amount": 1.0,
+    "total_amount": 1.0
+  },
+  "tolerant_accuracy": {
+    "invoice_number": 1.0,
+    "invoice_date": 1.0,
+    "due_date": 1.0,
+    "currency": 1.0,
+    "vendor_name": 1.0,
+    "vendor_tax_id": 1.0,
+    "customer_name": 1.0,
+    "subtotal": 1.0,
+    "tax_amount": 1.0,
+    "total_amount": 1.0
+  },
+  "overall_accuracy": 1.0,
+  "null_precision": 1.0,
+  "presence_recall": 1.0,
+  "line_items_accuracy": 1.0,
+  "ece": 0.0129,
+  "calibration": [
+    {
+      "lower": 0.9,
+      "upper": 1.0,
+      "count": 82,
+      "mean_confidence": 0.9871,
+      "accuracy": 1.0
+    }
+  ],
+  "low_confidence_accuracy": null,
+  "high_confidence_accuracy": 1.0,
+  "latency_ms_p50": 3344,
+  "latency_ms_p95": 27696,
+  "total_cost_usd": "0.024539",
+  "errors": [],
+  "line_item_errors": [],
+  "meta": {
+    "set": "eval/golden/synthetic-v1",
+    "model": "gemini-3.8-flash",
+    "fallback_model": "gemini-3.5-flash-lite",
+    "stub": false,
+    "at": "2026-12-12T09:15:24Z",
+    "rescored_from": null
+  },
+  "results": [
+    {
+      "doc_id": "eur-clean",
+      "data": {
+        "invoice_number": {
+          "value": "INV-2026-0417",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-10-14",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-11-13",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "EUR",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Nordwind Logistics GmbH",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "DE298374651",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Helios Retail BV",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "1250.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "237.50",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "1487.50",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Pallet transport HAM-AMS",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "5.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "200.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "1000.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Customs documentation",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "1.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "250.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "250.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 3652,
+      "cost_usd": "0.002438",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "usd-us-dates",
+      "data": {
+        "invoice_number": {
+          "value": "10482",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-03-15",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-04-14",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "USD",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "BRIGHTLINE SOFTWARE, INC.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "84-3920175",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Cascade Outfitters LLC",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "10200.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "867.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "11067.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Platform subscription (annual)",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "1.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "8400.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "8400.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Onboarding workshop",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "12.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "150.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "1800.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 10974,
+      "cost_usd": "0.002433",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "inr-gst-lakh",
+      "data": {
+        "invoice_number": {
+          "value": "SIS/25-26/0912",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-01-21",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-02-20",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "INR",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Shakti Industrial Supplies Pvt. Ltd.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "27AAPCS1234F1Z5",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Deccan Auto Components Ltd",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "148000.00",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "26640.00",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "174640.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Hydraulic pump HP-220",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "quantity": {
+              "value": "10.0",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "8500.00",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "amount": {
+              "value": "85000.00",
+              "confidence": 0.98,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Seal kit SK-14",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "quantity": {
+              "value": "150.0",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "420.00",
+              "confidence": 0.98,
+              "page": 1
+            },
+            "amount": {
+              "value": "63000.00",
+              "confidence": 0.98,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 27696,
+      "cost_usd": "0.002496",
+      "validity": 0.99
+    },
+    {
+      "doc_id": "gbp-missing-fields",
+      "data": {
+        "invoice_number": {
+          "value": "AP-0077",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-09-02",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": null,
+          "confidence": 0.9,
+          "page": null
+        },
+        "currency": {
+          "value": "GBP",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Ashworth & Pike Joinery",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": null,
+          "confidence": 0.9,
+          "page": null
+        },
+        "customer_name": {
+          "value": "Marlowe Property Management",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": null,
+          "confidence": 0.9,
+          "page": null
+        },
+        "tax_amount": {
+          "value": null,
+          "confidence": 0.9,
+          "page": null
+        },
+        "total_amount": {
+          "value": "4550.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Supply and fit oak staircase",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": null,
+              "confidence": 0.9,
+              "page": null
+            },
+            "unit_price": {
+              "value": null,
+              "confidence": 0.9,
+              "page": null
+            },
+            "amount": {
+              "value": "4200.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Remove and dispose of old staircase",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": null,
+              "confidence": 0.9,
+              "page": null
+            },
+            "unit_price": {
+              "value": null,
+              "confidence": 0.9,
+              "page": null
+            },
+            "amount": {
+              "value": "350.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 2581,
+      "cost_usd": "0.002283",
+      "validity": 0.99
+    },
+    {
+      "doc_id": "eur-3page-pdf",
+      "data": {
+        "invoice_number": {
+          "value": "VM-2026-3381",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-08-05",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-09-04",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "EUR",
+          "confidence": 0.99,
+          "page": 2
+        },
+        "vendor_name": {
+          "value": "Vertex Maschinenbau AG",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "CHE-114.892.657",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Alpenkraft Energie GmbH",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "20000.00",
+          "confidence": 0.99,
+          "page": 3
+        },
+        "tax_amount": {
+          "value": "1620.00",
+          "confidence": 0.99,
+          "page": 3
+        },
+        "total_amount": {
+          "value": "21620.00",
+          "confidence": 0.99,
+          "page": 3
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Turbine bearing assembly",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "quantity": {
+              "value": "4.0",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "unit_price": {
+              "value": "2950.00",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "amount": {
+              "value": "11800.00",
+              "confidence": 0.99,
+              "page": 2
+            }
+          },
+          {
+            "description": {
+              "value": "Shaft coupling SC-90",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "quantity": {
+              "value": "8.0",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "unit_price": {
+              "value": "610.00",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "amount": {
+              "value": "4880.00",
+              "confidence": 0.99,
+              "page": 2
+            }
+          },
+          {
+            "description": {
+              "value": "Installation (hours)",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "quantity": {
+              "value": "24.0",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "unit_price": {
+              "value": "95.00",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "amount": {
+              "value": "2280.00",
+              "confidence": 0.99,
+              "page": 2
+            }
+          },
+          {
+            "description": {
+              "value": "Commissioning visit",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "quantity": {
+              "value": "1.0",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "unit_price": {
+              "value": "1040.00",
+              "confidence": 0.99,
+              "page": 2
+            },
+            "amount": {
+              "value": "1040.00",
+              "confidence": 0.99,
+              "page": 2
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 3665,
+      "cost_usd": "0.003447",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "usd-noisy-scan",
+      "data": {
+        "invoice_number": {
+          "value": "RPS-5521",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-07-09",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-08-08",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "USD",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Riverside Print & Sign Co.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "customer_name": {
+          "value": "Green Mountain Brewing",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "900.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "54.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "954.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Vinyl banners 3x8 ft",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "6.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "85.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "510.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Window decals",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "20.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "12.50",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "250.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Design fee",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "1.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "140.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "140.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 2752,
+      "cost_usd": "0.002801",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "jpy-no-decimals",
+      "data": {
+        "invoice_number": {
+          "value": "SOS-26-0448",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-06-30",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-07-31",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "JPY",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Sakura Office Solutions K.K.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "T8010401123456",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Kobe Harbor Trading Co., Ltd.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "386000.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "38600.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "424600.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Office chairs (model K-2)",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "12.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "18000.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "216000.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Standing desks",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "4.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "42500.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "170000.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 4117,
+      "cost_usd": "0.002446",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "eur-ship-vs-bill",
+      "data": {
+        "invoice_number": {
+          "value": "2026/118",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-05-11",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": "2026-06-10",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "currency": {
+          "value": "EUR",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Fabbrica Lucchese S.r.l.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "IT01987650463",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Mercato Verde S.p.A.",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": "2907.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "tax_amount": {
+          "value": "290.70",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "total_amount": {
+          "value": "3197.70",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Olive oil, 5 L tins",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "60.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "38.00",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "2280.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Balsamic vinegar, 500 ml",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": "120.0",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": "6.50",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "780.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          },
+          {
+            "description": {
+              "value": "Discount 5%",
+              "confidence": 0.99,
+              "page": 1
+            },
+            "quantity": {
+              "value": null,
+              "confidence": 0.99,
+              "page": 1
+            },
+            "unit_price": {
+              "value": null,
+              "confidence": 0.99,
+              "page": 1
+            },
+            "amount": {
+              "value": "-153.00",
+              "confidence": 0.99,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 2790,
+      "cost_usd": "0.002866",
+      "validity": 1.0
+    },
+    {
+      "doc_id": "aud-total-only",
+      "data": {
+        "invoice_number": {
+          "value": "BB-2291",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "invoice_date": {
+          "value": "2026-11-29",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "due_date": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "currency": {
+          "value": "AUD",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_name": {
+          "value": "Bondi Bike Repairs",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "vendor_tax_id": {
+          "value": "51 824 753 556",
+          "confidence": 0.95,
+          "page": 1
+        },
+        "customer_name": {
+          "value": "Liam Chen",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "subtotal": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "tax_amount": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "total_amount": {
+          "value": "385.00",
+          "confidence": 0.99,
+          "page": 1
+        },
+        "line_items": [
+          {
+            "description": {
+              "value": "Full service, new chain and brake pads",
+              "confidence": 0.95,
+              "page": 1
+            },
+            "quantity": {
+              "value": null,
+              "confidence": 1.0,
+              "page": null
+            },
+            "unit_price": {
+              "value": null,
+              "confidence": 1.0,
+              "page": null
+            },
+            "amount": {
+              "value": "385.00",
+              "confidence": 0.95,
+              "page": 1
+            }
+          }
+        ]
+      },
+      "error": null,
+      "latency_ms": 3344,
+      "cost_usd": "0.001933",
+      "validity": 0.95
+    },
+    {
+      "doc_id": "not-an-invoice",
+      "data": {
+        "invoice_number": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "invoice_date": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "due_date": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "currency": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "vendor_name": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "vendor_tax_id": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "customer_name": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "subtotal": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "tax_amount": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "total_amount": {
+          "value": null,
+          "confidence": 1.0,
+          "page": null
+        },
+        "line_items": []
+      },
+      "error": null,
+      "latency_ms": 1789,
+      "cost_usd": "0.001396",
+      "validity": 0.0
+    }
+  ],
+  "gate": {
+    "passed": true,
+    "reasons": []
+  }
+}

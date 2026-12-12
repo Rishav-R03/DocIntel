@@ -12,8 +12,7 @@ from datetime import timedelta
 import structlog
 
 from docintel.aws import client_kwargs, create_session
-from docintel.extraction.factory import build_pipeline
-from docintel.extraction.gemini_client import create_genai_client
+from docintel.extraction.factory import build_pipeline, create_client, pipeline_available
 from docintel.ingestion.staging import DocumentStore
 from docintel.logging import configure_logging
 from docintel.maintenance.reaper import reaper_loop
@@ -42,12 +41,8 @@ async def main() -> None:
     configure_logging(settings)
     configure_tracing(settings, component="worker")
     engine = create_engine(settings, role="worker")
-    genai_client = (
-        create_genai_client(settings.gemini_api_key.get_secret_value())
-        if settings.gemini_api_key is not None
-        else None
-    )
-    if genai_client is None:
+    genai_client = create_client(settings)
+    if not pipeline_available(settings, genai_client):
         log.warning("gemini_not_configured", detail="jobs will retry, then fail")
     aws = create_session(settings)
     try:
@@ -63,11 +58,12 @@ async def main() -> None:
                 session_factory=session_factory,
                 store=store,
                 replay=replay_queue,
+                requeue=JobQueue(sqs, settings.sqs_jobs_url),
                 pipeline=(
                     build_pipeline(
                         settings, genai_client, max_attempts=settings.retry_max_attempts_async
                     )
-                    if genai_client is not None
+                    if pipeline_available(settings, genai_client)
                     else None
                 ),
             )

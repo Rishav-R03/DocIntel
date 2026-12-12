@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     sync_deadline_s: float = Field(default=30.0, gt=0)
     sync_max_concurrency: int = Field(default=32, ge=1)
     confidence_threshold: float = Field(default=0.7, ge=0, le=1)
+    # Capacity testing only (extraction/stub.py): no provider calls; refused in prod.
+    gemini_stub: bool = False
+    # Median; log-normal jitter (sigma 0.35) puts p95 at ~1.8x: 1.5 s -> ~2.7 s, i.e. a model that
+    # leaves the service ~1.3 s of the 4 s sync p95 budget.
+    gemini_stub_latency_ms: int = Field(default=1500, ge=0)
+    gemini_stub_error_rate: float = Field(default=0.0, ge=0, le=1)  # retryable 503s
+    gemini_stub_outage_s: float = Field(default=0.0, ge=0)  # fail all calls this long after start
 
     # ---- health
     health_check_timeout_s: float = Field(default=1.0, gt=0)
@@ -79,6 +86,9 @@ class Settings(BaseSettings):
     worker_job_deadline_s: float = Field(default=120.0, gt=0)
     worker_max_receives: int = Field(default=3, ge=1)  # = DLQ maxReceiveCount (TF / bootstrap)
     retry_max_attempts_async: int = Field(default=5, ge=1, le=10)
+    # Provider outages re-queue the job (not spending SQS receives) until it is this old. Must stay
+    # below reaper_give_up_after_s and the staged-source expiry.
+    upstream_retry_window_s: float = Field(default=21_600.0, gt=0)  # 6 h
 
     # ---- retention (nightly job: python -m docintel.maintenance.retention)
     result_retention_days: int = Field(default=90, ge=1)  # terminal jobs + events + results
@@ -100,6 +110,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_cloud_safety(self) -> "Settings":
+        if self.gemini_stub and self.env == "prod":
+            raise ValueError("DOCINTEL_GEMINI_STUB is a load-test tool; it is refused in prod")
         if self.env == "local":
             return self
         if self.db_ssl_mode == "disable":

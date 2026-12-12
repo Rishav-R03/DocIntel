@@ -12,10 +12,12 @@ from typing import Any
 
 import aioboto3
 import pytest
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import NullPool
 
 from docintel.api.main import create_app
+from docintel.domain.messages import JobSubmitted
 from docintel.ingestion.staging import DocumentStore
 from docintel.persistence.db import create_engine, create_session_factory
 from docintel.settings import Settings
@@ -54,6 +56,7 @@ def _handle(
     gemini: ScriptedGemini | None,
     *,
     receive_count: int = 1,
+    requeue: Any = None,
 ) -> None:
     async def go() -> None:
         engine = create_engine(settings, role="test", poolclass=NullPool)
@@ -65,6 +68,7 @@ def _handle(
                     session_factory=create_session_factory(engine),
                     store=DocumentStore(s3, bucket=aws.bucket, kms_key_id=None),
                     pipeline=pipeline_with(gemini) if gemini else None,
+                    requeue=requeue,
                 )
                 attrs = {"ApproximateReceiveCount": str(receive_count)}
                 await handler.handle({**message, "Attributes": attrs})
@@ -160,6 +164,72 @@ def test_transient_failure_requeues_then_fails_on_last_receive(
     assert _stages(db_settings, job_id)[-1] == "FAILED"
     assert _count(db_settings, "llm_call_audit", job_id) == 6  # every attempt of both runs
     assert len(aws.objects()) == 1  # FAILED keeps the source for a re-drive
+
+
+class RecordingQueue:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.published: list[tuple[JobSubmitted, str | None, int]] = []
+        self._fail = fail
+
+    async def publish(self, message: JobSubmitted, *, request_id: str | None, delay_s: int) -> str:
+        if self._fail:
+            raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "SendMessage")
+        self.published.append((message, request_id, delay_s))
+        return "msg-1"
+
+
+def _outage() -> ScriptedGemini:
+    return ScriptedGemini(*(call_error(503) for _ in range(3)))
+
+
+def test_provider_outage_requeues_without_spending_receives(
+    db_settings: Settings, aws: Aws
+) -> None:
+    """Phase 8 outage-drill fix: even on the *last* receive, a provider outage re-publishes a
+    fresh delayed message (receive count starts over) instead of failing the job."""
+    settings = app_settings(db_settings, aws, worker_max_receives=3)
+    job_id, _ = _submit(settings, "req-outage")
+    queue = RecordingQueue()
+    message = _message(aws, job_id)
+    _handle(settings, aws, message, _outage(), receive_count=3, requeue=queue)
+
+    assert _job(db_settings, job_id)["status"] == "STAGED"  # not FAILED
+    assert _stages(db_settings, job_id)[-1] == "RETRY_SCHEDULED"
+    [(republished, request_id, delay)] = queue.published
+    assert (republished.job_id, request_id, delay) == (job_id, "req-outage", 30)
+    assert _count(db_settings, "llm_call_audit", job_id) == 3  # attempts still audited
+
+    # Backoff grows with the job's own attempt counter (not the SQS receive count).
+    _handle(settings, aws, message, _outage(), requeue=queue)  # the re-published delivery
+    assert queue.published[-1][2] == 60
+
+
+def test_provider_outage_gives_up_through_receives_once_the_window_has_passed(
+    db_settings: Settings, aws: Aws
+) -> None:
+    settings = app_settings(db_settings, aws, worker_max_receives=3, upstream_retry_window_s=60)
+    job_id, _ = _submit(settings, "req-outage-old")
+    fetch(
+        db_settings,
+        "UPDATE jobs SET created_at = now() - interval '2 minutes' WHERE id = $1",
+        job_id,
+    )
+    queue = RecordingQueue()
+    _handle(settings, aws, _message(aws, job_id), _outage(), receive_count=3, requeue=queue)
+    assert queue.published == []
+    job = _job(db_settings, job_id)
+    assert (job["status"], job["error_code"]) == ("FAILED", "UPSTREAM_UNAVAILABLE")
+
+
+def test_provider_requeue_falls_back_to_redelivery_when_publish_fails(
+    db_settings: Settings, aws: Aws
+) -> None:
+    settings = app_settings(db_settings, aws)
+    job_id, _ = _submit(settings, "req-outage-nosqs")
+    with pytest.raises(RetryLaterError) as retry:
+        _handle(settings, aws, _message(aws, job_id), _outage(), requeue=RecordingQueue(fail=True))
+    assert retry.value.delay_s == 30  # the original message comes back instead
+    assert _job(db_settings, job_id)["status"] == "STAGED"
 
 
 def test_bad_model_output_fails_permanently(db_settings: Settings, aws: Aws) -> None:

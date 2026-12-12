@@ -27,6 +27,9 @@ crash.log
 backend.hcl
 *.backend.hcl
 
+# Load-test output (record conclusions in doc/engineering-journal.md)
+loadtest/results/
+
 # IDE / OS
 .idea/
 .vscode/

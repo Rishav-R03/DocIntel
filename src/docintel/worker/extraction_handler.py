@@ -9,6 +9,9 @@ Delivery is at-least-once, so every step is safe to repeat:
 * **Transient failures** (provider overload, deadline, DB/S3 hiccups) put the job back to
   ``STAGED`` and reschedule the message with backoff. On the last allowed receive the job is marked
   ``FAILED`` instead, so its state never silently diverges from the DLQ.
+* **Provider outages** (``UPSTREAM_UNAVAILABLE``) are the exception: they re-publish a fresh,
+  delayed message instead of spending receives, for up to ``upstream_retry_window_s`` of job age.
+  An outage can last hours; three receives last ~95 s.
 * **Permanent failures** (bad output, rejected request, missing source) mark ``FAILED`` and ack.
 
 Every Gemini attempt is written to ``llm_call_audit`` on every path, success or not.
@@ -37,7 +40,7 @@ from docintel.domain.messages import AuditReplay, JobSubmitted
 from docintel.extraction.envelope import ResultEnvelope, save_envelope
 from docintel.extraction.pipeline import Attempt, ExtractionPipeline
 from docintel.ingestion.staging import DocumentStore
-from docintel.messaging import AuditReplayQueue
+from docintel.messaging import AuditReplayQueue, JobQueue
 from docintel.persistence.errors import database_errors_as_unavailable
 from docintel.persistence.events import notify_job_event
 from docintel.persistence.models import ExtractionResult, Job
@@ -84,8 +87,10 @@ class ExtractionHandler:
         store: DocumentStore,
         pipeline: ExtractionPipeline | None,
         replay: AuditReplayQueue | None = None,
+        requeue: JobQueue | None = None,  # provider outages re-publish here (see below)
     ) -> None:
         self._settings = settings
+        self._requeue = requeue
         self._replay = replay or AuditReplayQueue(None, None)
         self._session_factory = session_factory
         self._store = store
@@ -127,6 +132,10 @@ class ExtractionHandler:
                     attempts=attempts,
                 )
             except DocIntelError as exc:
+                if isinstance(exc, UpstreamUnavailableError) and await self._requeue_for_provider(
+                    job, attempts, exc, message
+                ):
+                    return  # a fresh, delayed message carries the job; ack this one
                 retry = isinstance(exc, RETRYABLE) and not final_attempt
                 await self._record_failure(
                     job, attempts, exc, retry=retry, receive_count=receive_count
@@ -146,6 +155,44 @@ class ExtractionHandler:
                 attempts=len(attempts),
                 cost_usd=str(outcome.cost_usd),
             )
+
+    async def _requeue_for_provider(
+        self,
+        job: Job,
+        attempts: list[Attempt],
+        error: DocIntelError,
+        message: Mapping[str, Any],
+    ) -> bool:
+        """Provider outage: retry without spending an SQS receive.
+
+        With only ``worker_max_receives`` (3) receives and 30/60 s backoff, a provider outage
+        longer than ~95 s failed every queued job: the breakers reopen to probes after 30 s, each
+        probe round lets queued jobs through, and each failure burns a receive (found by the Phase 8
+        outage drill). Instead, the job goes back to STAGED and a *new* message is published with a
+        delay, so the receive count starts over; the budget is the job's age
+        (``upstream_retry_window_s``), not a receive count. If publishing fails, fall back to the
+        normal path: the original message comes back, and the reaper covers a lost message.
+        """
+        if self._requeue is None:
+            return False
+        age_s = (_now() - job.created_at).total_seconds()
+        if age_s >= self._settings.upstream_retry_window_s:
+            return False  # give up through the normal receive-count path
+        tries = job.attempt_count or 1
+        delay = retry_delay_s(tries)
+        await self._record_failure(job, attempts, error, retry=True, receive_count=tries)
+        request_id = message.get("MessageAttributes", {}).get("request_id", {}).get("StringValue")
+        try:
+            await self._requeue.publish(
+                JobSubmitted(job_id=job.id, schema_id=job.schema_id),
+                request_id=request_id,
+                delay_s=delay,
+            )
+        except AWS_ERRORS as exc:
+            log.warning("provider_requeue_failed", exc_info=True)
+            raise RetryLaterError(error.code.value, delay_s=delay) from exc
+        log.warning("provider_unavailable_requeued", delay_s=delay, tries=tries, age_s=int(age_s))
+        return True
 
     # ------------------------------------------------------------------ steps
     async def _claim(self, job_id: uuid.UUID, receive_count: int) -> Job | None:

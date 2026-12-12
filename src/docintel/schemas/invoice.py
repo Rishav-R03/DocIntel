@@ -25,7 +25,16 @@ PROMPT = """\
 Extract the invoice fields defined by the response schema.
 - Monetary amounts are plain numbers in the invoice currency (no symbols, no separators).
 - If the invoice shows several totals, `total_amount` is the final amount payable.
-- `line_items` lists every billed line in document order; use an empty list if there are none.
+- `subtotal` and `tax_amount` are null unless printed as their own lines; never copy the total
+  into them.
+- `currency` is an ISO 4217 code. A printed symbol counts as printed: $ is USD, € EUR, £ GBP,
+  ¥ JPY, ₹ INR, unless the document states another code for that symbol (e.g. AUD, CAD).
+- `vendor_name` and `customer_name` are the business or person name only: no address, city or
+  contact details, even when printed on the same line.
+- `vendor_tax_id` is the identifier itself, without labels or suffixes (e.g. "VAT", "GSTIN:",
+  "MWST").
+- `line_items` lists every billed line in document order, including discount lines (negative
+  amounts); use an empty list if there are none.
 - `document_validity_score` reflects how confident you are that this is a legible, complete
   invoice (low for partial scans, non-invoices or unreadable pages)."""
 

@@ -14,8 +14,7 @@ from google import genai
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from docintel.aws import client_kwargs, create_session
-from docintel.extraction.factory import build_pipeline
-from docintel.extraction.gemini_client import create_genai_client
+from docintel.extraction.factory import build_pipeline, create_client, pipeline_available
 from docintel.extraction.pipeline import ExtractionPipeline
 from docintel.health import (
     DatabaseCheck,
@@ -55,8 +54,9 @@ async def build_resources(
     session_factory = create_session_factory(engine)
     aws = create_session(settings)
     gemini: genai.Client | None = None
-    if pipeline is None and settings.gemini_api_key is not None:
-        gemini = create_genai_client(settings.gemini_api_key.get_secret_value())
+    if pipeline is None:
+        gemini = create_client(settings)
+    if pipeline is None and pipeline_available(settings, gemini):
         pipeline = build_pipeline(settings, gemini)
     elif pipeline is None:
         log.warning("gemini_not_configured", detail="mode=sync will return 503")

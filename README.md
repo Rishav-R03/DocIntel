@@ -171,6 +171,16 @@ docker compose run --rm live python scripts/live_smoke.py --runs 3
 
 It renders a synthetic invoice with known correct values and reports field accuracy, validity score, latency, tokens and cost for each run.
 
+**Accuracy (golden set)** gives per-field accuracy, null-correctness, calibration and the ≥ 95 % critical-field gate. It costs about $0.03 per run:
+
+```bash
+docker compose run --rm live python scripts/eval_golden.py --baseline eval/reports/synthetic-v1-tuned.json
+```
+
+**Load tests (k6) and the outage drill** run against a stub model, so they have no provider cost. See [loadtest/README.md](loadtest/README.md) and [doc/runbooks/gemini-outage.md](doc/runbooks/gemini-outage.md#drill-local-no-provider-cost).
+
+**API docs for integrators** are in [doc/api/](doc/api/README.md): the guide, error codes, schema catalog and SSE client examples.
+
 ## 6. Stop and reset
 
 ```bash

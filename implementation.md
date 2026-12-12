@@ -44,6 +44,10 @@ Changes made during implementation. The sections below keep the original plan; w
 | 2026-12-12 | 7 | Autoscaling via metric math per running task (was predefined ALB metric + backlog Lambda) | ALB metric is bound to one target group; target tracking accepts math directly |
 | 2026-12-12 | 7 | Tracing: OTLP/HTTP → ADOT sidecar → X-Ray; no HTTP-client instrumentation | google-genai uses `httpx2`; per-attempt spans cover Gemini |
 | 2026-12-12 | 7 | Written and validated, **not applied** (no AWS account); drills pending | Product owner decision: no cloud spend yet |
+| 2026-12-12 | 8 | Full-volume load tests use a **Gemini stub** (`DOCINTEL_GEMINI_STUB`, refused in prod); gate on service overhead (`total_ms − gemini_ms`) as well as end-to-end p95 | §7.5 note; isolates what the service controls from provider latency |
+| 2026-12-12 | 8 | Golden set v1 is **synthetic** (10 rendered docs, `eval/golden/synthetic-v1`); real labelled set (task 0.4) still required for sign-off | No customer documents available; harness is set-agnostic |
+| 2026-12-12 | 8 | SSE gate scenario = 500 streams opened over 10 s and held concurrently (was implicit "500 at once") | An instant 500-open herd implies ~65× peak submissions; recorded as a stress figure instead |
+| 2026-12-12 | 8 | Provider outages re-publish the job with a delay instead of spending SQS receives (6 h job-age window) | Outage drill: 3 receives covered only ~95 s of outage |
 
 ---
 ## Table of Contents

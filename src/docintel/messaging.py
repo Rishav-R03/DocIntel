@@ -15,7 +15,11 @@ class JobQueue:
         self._sqs = sqs
         self._queue_url = queue_url
 
-    async def publish(self, message: JobSubmitted, *, request_id: str | None) -> str:
+    async def publish(
+        self, message: JobSubmitted, *, request_id: str | None, delay_s: int = 0
+    ) -> str:
+        """``delay_s`` (SQS DelaySeconds, max 900) hides the message for that long: the worker
+        uses it to back off from a provider outage without spending a receive."""
         attributes = {"type": {"DataType": "String", "StringValue": message.type}}
         if request_id:
             # Worker logs carry the originating request id even when the trace isn't sampled.
@@ -26,6 +30,7 @@ class JobQueue:
                 QueueUrl=self._queue_url,
                 MessageBody=message.model_dump_json(),
                 MessageAttributes=attributes,
+                DelaySeconds=min(max(delay_s, 0), 900),
             )
             message_id: str = response["MessageId"]
             span.set_attribute("messaging.message.id", message_id)

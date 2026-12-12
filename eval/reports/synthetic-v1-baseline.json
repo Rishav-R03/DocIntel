@@ -1,0 +1,122 @@
+{
+  "documents": 10,
+  "failed_documents": 0,
+  "critical_accuracy": 1.0,
+  "field_accuracy": {
+    "invoice_number": 1.0,
+    "invoice_date": 1.0,
+    "due_date": 1.0,
+    "currency": 0.8,
+    "vendor_name": 1.0,
+    "vendor_tax_id": 0.9,
+    "customer_name": 0.8,
+    "subtotal": 0.9,
+    "tax_amount": 1.0,
+    "total_amount": 1.0
+  },
+  "tolerant_accuracy": {
+    "invoice_number": 1.0,
+    "invoice_date": 1.0,
+    "due_date": 1.0,
+    "currency": 0.8,
+    "vendor_name": 1.0,
+    "vendor_tax_id": 0.9,
+    "customer_name": 0.8,
+    "subtotal": 0.9,
+    "tax_amount": 1.0,
+    "total_amount": 1.0
+  },
+  "overall_accuracy": 0.94,
+  "null_precision": 0.9444,
+  "presence_recall": 0.9756,
+  "line_items_accuracy": 0.8889,
+  "ece": 0.028,
+  "calibration": [
+    {
+      "lower": 0.0,
+      "upper": 0.1,
+      "count": 2,
+      "mean_confidence": 0.0,
+      "accuracy": 0.0
+    },
+    {
+      "lower": 0.9,
+      "upper": 1.0,
+      "count": 80,
+      "mean_confidence": 0.9912,
+      "accuracy": 0.9625
+    }
+  ],
+  "low_confidence_accuracy": 0.0,
+  "high_confidence_accuracy": 0.9625,
+  "latency_ms_p50": 4030,
+  "latency_ms_p95": 54052,
+  "total_cost_usd": "0.024784",
+  "errors": [
+    {
+      "doc_id": "usd-us-dates",
+      "field": "currency",
+      "expected": "USD",
+      "got": null,
+      "confidence": 0.0,
+      "outcome": "false_null",
+      "tolerant_match": false
+    },
+    {
+      "doc_id": "inr-gst-lakh",
+      "field": "customer_name",
+      "expected": "Deccan Auto Components Ltd",
+      "got": "Deccan Auto Components Ltd, Chakan, Pune",
+      "confidence": 0.99,
+      "outcome": "mismatch",
+      "tolerant_match": false
+    },
+    {
+      "doc_id": "gbp-missing-fields",
+      "field": "subtotal",
+      "expected": null,
+      "got": "4550.00",
+      "confidence": 0.95,
+      "outcome": "hallucination",
+      "tolerant_match": false
+    },
+    {
+      "doc_id": "eur-3page-pdf",
+      "field": "vendor_tax_id",
+      "expected": "CHE-114.892.657",
+      "got": "CHE-114.892.657 MWST",
+      "confidence": 1.0,
+      "outcome": "mismatch",
+      "tolerant_match": false
+    },
+    {
+      "doc_id": "eur-3page-pdf",
+      "field": "customer_name",
+      "expected": "Alpenkraft Energie GmbH",
+      "got": "Alpenkraft Energie GmbH, Innsbruck",
+      "confidence": 1.0,
+      "outcome": "mismatch",
+      "tolerant_match": false
+    },
+    {
+      "doc_id": "usd-noisy-scan",
+      "field": "currency",
+      "expected": "USD",
+      "got": null,
+      "confidence": 0.0,
+      "outcome": "false_null",
+      "tolerant_match": false
+    }
+  ],
+  "meta": {
+    "set": "eval/golden/synthetic-v1",
+    "model": "gemini-3.8-flash",
+    "fallback_model": "gemini-3.5-flash-lite",
+    "stub": false,
+    "at": "2026-12-12T09:10:36Z"
+  },
+  "gate": {
+    "passed": true,
+    "reasons": []
+  }
+}

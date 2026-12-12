@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "schema_id": "invoice.v1",
+  "synthetic": true,
+  "documents": [
+    {
+      "id": "eur-clean",
+      "file": "eur-clean.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "INV-2026-0417",
+        "invoice_date": "2026-10-14",
+        "due_date": "2026-11-13",
+        "currency": "EUR",
+        "vendor_name": "Nordwind Logistics GmbH",
+        "vendor_tax_id": "DE298374651",
+        "customer_name": "Helios Retail BV",
+        "subtotal": "1250.00",
+        "tax_amount": "237.50",
+        "total_amount": "1487.50"
+      },
+      "line_item_amounts": [
+        "1000.00",
+        "250.00"
+      ]
+    },
+    {
+      "id": "usd-us-dates",
+      "file": "usd-us-dates.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "10482",
+        "invoice_date": "2026-03-15",
+        "due_date": "2026-04-14",
+        "currency": "USD",
+        "vendor_name": "Brightline Software, Inc.",
+        "vendor_tax_id": "84-3920175",
+        "customer_name": "Cascade Outfitters LLC",
+        "subtotal": "10200.00",
+        "tax_amount": "867.00",
+        "total_amount": "11067.00"
+      },
+      "line_item_amounts": [
+        "8400.00",
+        "1800.00"
+      ]
+    },
+    {
+      "id": "inr-gst-lakh",
+      "file": "inr-gst-lakh.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "SIS/25-26/0912",
+        "invoice_date": "2026-01-21",
+        "due_date": "2026-02-20",
+        "currency": "INR",
+        "vendor_name": "Shakti Industrial Supplies Pvt. Ltd.",
+        "vendor_tax_id": "27AAPCS1234F1Z5",
+        "customer_name": "Deccan Auto Components Ltd",
+        "subtotal": "148000.00",
+        "tax_amount": "26640.00",
+        "total_amount": "174640.00"
+      },
+      "line_item_amounts": [
+        "85000.00",
+        "63000.00"
+      ]
+    },
+    {
+      "id": "gbp-missing-fields",
+      "file": "gbp-missing-fields.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "AP-0077",
+        "invoice_date": "2026-09-02",
+        "due_date": null,
+        "currency": "GBP",
+        "vendor_name": "Ashworth & Pike Joinery",
+        "vendor_tax_id": null,
+        "customer_name": "Marlowe Property Management",
+        "subtotal": null,
+        "tax_amount": null,
+        "total_amount": "4550.00"
+      },
+      "line_item_amounts": [
+        "4200.00",
+        "350.00"
+      ]
+    },
+    {
+      "id": "eur-3page-pdf",
+      "file": "eur-3page-pdf.pdf",
+      "mime_type": "application/pdf",
+      "pages": 3,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "VM-2026-3381",
+        "invoice_date": "2026-08-05",
+        "due_date": "2026-09-04",
+        "currency": "EUR",
+        "vendor_name": "Vertex Maschinenbau AG",
+        "vendor_tax_id": "CHE-114.892.657",
+        "customer_name": "Alpenkraft Energie GmbH",
+        "subtotal": "20000.00",
+        "tax_amount": "1620.00",
+        "total_amount": "21620.00"
+      },
+      "line_item_amounts": [
+        "11800.00",
+        "4880.00",
+        "2280.00",
+        "1040.00"
+      ]
+    },
+    {
+      "id": "usd-noisy-scan",
+      "file": "usd-noisy-scan.jpg",
+      "mime_type": "image/jpeg",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "RPS-5521",
+        "invoice_date": "2026-07-09",
+        "due_date": "2026-08-08",
+        "currency": "USD",
+        "vendor_name": "Riverside Print & Sign Co.",
+        "vendor_tax_id": null,
+        "customer_name": "Green Mountain Brewing",
+        "subtotal": "900.00",
+        "tax_amount": "54.00",
+        "total_amount": "954.00"
+      },
+      "line_item_amounts": [
+        "510.00",
+        "250.00",
+        "140.00"
+      ]
+    },
+    {
+      "id": "jpy-no-decimals",
+      "file": "jpy-no-decimals.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "SOS-26-0448",
+        "invoice_date": "2026-06-30",
+        "due_date": "2026-07-31",
+        "currency": "JPY",
+        "vendor_name": "Sakura Office Solutions K.K.",
+        "vendor_tax_id": "T8010401123456",
+        "customer_name": "Kobe Harbor Trading Co., Ltd.",
+        "subtotal": "386000.00",
+        "tax_amount": "38600.00",
+        "total_amount": "424600.00"
+      },
+      "line_item_amounts": [
+        "216000.00",
+        "170000.00"
+      ]
+    },
+    {
+      "id": "eur-ship-vs-bill",
+      "file": "eur-ship-vs-bill.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "2026/118",
+        "invoice_date": "2026-05-11",
+        "due_date": "2026-06-10",
+        "currency": "EUR",
+        "vendor_name": "Fabbrica Lucchese S.r.l.",
+        "vendor_tax_id": "IT01987650463",
+        "customer_name": "Mercato Verde S.p.A.",
+        "subtotal": "2907.00",
+        "tax_amount": "290.70",
+        "total_amount": "3197.70"
+      },
+      "line_item_amounts": [
+        "2280.00",
+        "780.00",
+        "-153.00"
+      ]
+    },
+    {
+      "id": "aud-total-only",
+      "file": "aud-total-only.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": true,
+      "expected": {
+        "invoice_number": "BB-2291",
+        "invoice_date": "2026-11-29",
+        "due_date": null,
+        "currency": "AUD",
+        "vendor_name": "Bondi Bike Repairs",
+        "vendor_tax_id": "51 824 753 556",
+        "customer_name": "Liam Chen",
+        "subtotal": null,
+        "tax_amount": null,
+        "total_amount": "385.00"
+      },
+      "line_item_amounts": [
+        "385.00"
+      ]
+    },
+    {
+      "id": "not-an-invoice",
+      "file": "not-an-invoice.png",
+      "mime_type": "image/png",
+      "pages": 1,
+      "is_invoice": false,
+      "expected": {
+        "invoice_number": null,
+        "invoice_date": null,
+        "due_date": null,
+        "currency": null,
+        "vendor_name": null,
+        "vendor_tax_id": null,
+        "customer_name": null,
+        "subtotal": null,
+        "tax_amount": null,
+        "total_amount": null
+      },
+      "line_item_amounts": []
+    }
+  ]
+}
