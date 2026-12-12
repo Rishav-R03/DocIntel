@@ -1,0 +1,6 @@
+# cp shared.backend.hcl.example shared.backend.hcl && terraform init -backend-config=shared.backend.hcl
+bucket       = "CHANGE-ME-terraform-state"
+key          = "docintel/shared/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

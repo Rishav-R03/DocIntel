@@ -13,7 +13,7 @@ The plan lives in [implementation.md](../implementation.md) and the product requ
 | 4: Async processing & SSE | ✅ Complete; verified live on real Gemini. SSE load targets pending (Phase 8) | [Phase 4](#phase-4-async-processing--live-progress-sse) |
 | 5: Audit, cost & persistence | ✅ Complete; live outage drill passed. Dashboards/alarms written, not deployed | [Phase 5](#phase-5-audit-cost--persistence) |
 | 6: Reliability & security hardening | ✅ Complete; verified on the live stack. OTel deferred (Phase 7), ZAP needs staging (Phase 8) | [Phase 6](#phase-6-reliability--security-hardening) |
-| 7: Production infra & CD | Not started | |
+| 7: Production infra & CD | ✅ Written and validated offline; tracing verified live. Apply + canary/restore drills need an AWS account | [Phase 7](#phase-7-production-infrastructure--continuous-delivery) |
 | 8: Verification & UAT | Not started | |
 | 9: Launch & hypercare | Not started | |
 
@@ -1000,3 +1000,131 @@ A reaper runs in every worker every 5 minutes, but a Postgres advisory lock mean
 Every third-party action is pinned to a commit SHA, because tags are mutable: if an action's repo is compromised, a moved tag runs attacker code with our deploy credentials. Dependabot bumps the pins weekly so we still get fixes. Plus gitleaks, pip-audit with hashes, Trivy on the image, and OIDC instead of stored AWS keys.
 
 **Numbers to remember:** breaker 5 consecutive / 50 % of ≥ 10 in 30 s · open 30 s · 3 probes · reaper every 5 min, idle 30 min, give up 20 h · 5xx alarm > 5 % with ≥ 20 req/min, 3 of 5 min · 1,050 fuzz inputs/run · 233 tests / 93 % coverage.
+
+---
+
+## Phase 7: Production Infrastructure & Continuous Delivery
+
+### 7.1 Goal
+
+Staging and prod environments that can't drift from each other, deployments that limit and undo their own damage, a promotion path from commit to prod with one human gate, backups that are tested rather than assumed, and end-to-end tracing (deferred from Phase 6). **No AWS account was available**, so everything is written and validated offline (decided with the product owner: no cloud spend yet). Applying it, and running the two drills, are the acceptance tests for the first apply.
+
+### 7.2 What we built
+
+| Area | What exists now | Key files |
+|---|---|---|
+| Environments | `infra/stack/`: **one** root module; `envs/{dev,staging,prod}.tfvars` are the only differences. Risk-deciding variables have **no defaults**. `infra/shared/`: ECR + GitHub OIDC provider, once per account | [infra/stack](../infra/stack/), [infra/shared](../infra/shared/main.tf) |
+| Prod shape | Multi-AZ RDS, NAT per AZ, VPC interface endpoints, deletion protection + final snapshots, 3 AZs in prod; staging has prod's shape at smaller size | [envs/](../infra/stack/envs/) |
+| Edge | DNS-validated ACM cert + Route 53 alias (optional), TLS 1.3, HTTP→HTTPS, WAF (per-IP rate limit → 429, known-bad-inputs) | [stack/main.tf](../infra/stack/main.tf), [modules/waf](../infra/modules/waf/main.tf) |
+| Canary deploys | ECS-native **CANARY**: blue/green target groups, 10 % for 10 min, then 100 %, old revision kept 5 min; auto-rollback on circuit breaker **or** deployment alarms | [modules/ecs_service](../infra/modules/ecs_service/main.tf), [modules/alb](../infra/modules/alb/main.tf) |
+| Autoscaling | api: CPU 70 % + **requests per task**; worker: CPU + **queue backlog per task**; both metric math, no Lambda | [modules/ecs_service](../infra/modules/ecs_service/main.tf) |
+| Pipeline | Build once → dev → staging (smoke + e2e on real Gemini) → prod (GitHub Environment approval). Deploy waits on the ECS deployment's terminal state; smoke test requires the **new SHA** | [deploy.yml](../.github/workflows/deploy.yml), [deploy-env.yml](../.github/workflows/deploy-env.yml), [deploy_ecs.sh](../scripts/deploy_ecs.sh), [e2e_check.py](../scripts/e2e_check.py) |
+| Backups | PITR 1/7/14 days; RDS snapshot before every staging/prod migration (newest 5 kept); scripted restore drill measuring RPO/RTO | [deploy_ecs.sh](../scripts/deploy_ecs.sh), [rds_restore_drill.sh](../scripts/rds_restore_drill.sh) |
+| Cost | AWS Budget per environment (80 % forecast / 100 % actual → SNS), alongside the Gemini spend alarm | [modules/observability](../infra/modules/observability/main.tf) |
+| Tracing | OpenTelemetry: FastAPI + SQL spans, SQS trace propagation, a span per Gemini attempt (GenAI conventions), trace ids on log lines; ADOT collector sidecar → X-Ray in ECS; Jaeger locally | [tracing.py](../src/docintel/tracing.py) |
+| CI | Validates both Terraform roots, evaluates every tfvars file, actionlint + shellcheck | [ci.yml](../.github/workflows/ci.yml), [check_tfvars.sh](../scripts/check_tfvars.sh) |
+| Runbooks | Deploy & rollback (incl. the canary drill), DB restore (incl. the restore drill) | [doc/runbooks/](runbooks/README.md) |
+| Tests | **242** (9 new), 93 % coverage | [test_tracing.py](../tests/unit/test_tracing.py), [test_tracing_sql.py](../tests/integration/test_tracing_sql.py) |
+
+### 7.3 Key decisions and trade-offs
+
+#### D1. One root module, environments as tfvars
+- **Decision:** `infra/stack` is applied to every environment with `-var-file=envs/<env>.tfvars` and its own backend. NAT layout, Multi-AZ, PITR, data protection, capacity and sampling are variables **without defaults**.
+- **Why:** the exit criterion "staging and prod byte-identical except tfvars" is then true by construction, not by discipline. The usual alternative (one directory per env calling modules) drifts: someone adds an alarm to prod's `main.tf` and forgets staging. No-default variables mean a new environment can't silently inherit dev's single NAT and unprotected database.
+- **Shared root:** ECR and the OIDC provider are account-wide singletons; putting them in the stack would make the second environment's apply fail on name collisions.
+- **Trade-off:** single AWS account with environments separated by name and IAM scope. Account-per-environment is the AWS best practice (blast radius, quotas, billing) and the next step; it changes the promotion step to a cross-account ECR pull, not the stack.
+
+#### D2. ECS-native canary instead of CodeDeploy
+- **Plan said:** CodeDeploy blue/green. **Built:** ECS's own `CANARY` deployment strategy (2025), which didn't exist when the plan was written.
+- **Why:** no CodeDeploy application, deployment group or appspec to maintain; the pipeline keeps calling `update-service`; rollback triggers (circuit breaker, CloudWatch alarms) are native service settings. Terraform validated the configuration against provider 6.75.
+- **How it works:** two target groups ("blue"/"green" are just slots); ECS registers the new revision in the idle one, moves 10 % of the listener rule's weight for 10 minutes, then 100 %, and keeps the old tasks 5 minutes for an instant rollback. Terraform creates the listener rule and then **ignores its weights**; otherwise every `terraform apply` would flip live traffic.
+- **Rollback signals:** tasks failing health checks (circuit breaker) and two alarms: the 5xx *rate* alarm and a new 5xx *burst* alarm (≥ 5/min, 2 of 3 min), because at canary traffic levels in staging the rate alarm (≥ 20 req/min) never evaluates.
+- **Trade-off:** a newer feature with fewer operational war stories than CodeDeploy; and the alarms watch the whole load balancer, so a Gemini outage starting mid-deploy can roll back an innocent release (documented in the runbook: check `gemini_call_failed` first).
+
+#### D3. Autoscale on "per running task" metric math
+- **api:** `RequestCount / RunningTaskCount` target 120/min (2 req/s per task, because sync calls hold a slot for up to 30 s). The predefined `ALBRequestCountPerTarget` metric is bound to **one target group**: after the first blue/green swap it would track the idle group and scale on zero.
+- **worker:** `ApproximateNumberOfMessagesVisible / RunningTaskCount` target 96 = 16 concurrent jobs × (2 min acceptable wait / ~20 s per job). The plan suggested a Lambda publishing a custom metric; target tracking accepts metric math directly, so there's nothing to run.
+- **Known interaction:** when every model's breaker is open, workers deliberately stop pulling (Phase 6), the backlog grows, and autoscaling adds workers that also won't pull, up to `max_capacity`. Bounded and short-lived; a breaker-aware expression was considered and rejected as too clever (the `CircuitOpen` metric also fires when only the primary is open and workers are busy on the fallback).
+
+#### D4. Build once, promote the same image; approval lives outside the YAML
+- **Decision:** one build (tagged with the commit SHA) in the dev job, whose role alone may push; staging and prod roles can only read the repository and deploy that tag. Re-runs skip the build if the tag exists.
+- **Why:** if each stage rebuilt, prod would run bytes staging never tested (dependency drift between builds is real; the lock file pins versions, not base-image patches).
+- **Prod gate:** a GitHub Environment protection rule (required reviewers), not a YAML step, so it can't be removed in a pull request.
+- **Smoke test checks the version:** a rolled-back canary still answers `/health/ready` with 200, from the *old* revision. The smoke test waits for `version == GIT_SHA`, so a rollback fails the job instead of looking green.
+
+#### D5. Snapshot before migrations
+- **Why:** a canary protects against bad *code*; nothing undoes a bad *migration*, which runs before any traffic moves. A snapshot taken seconds before is an exact restore point, cheaper to reason about than "PITR to 14:31:07".
+- **Cost:** a few minutes per staging/prod deploy (an incremental snapshot), storage for the newest 5. Dev skips it.
+
+#### D6. Tracing design
+- **Exporter:** OTLP over HTTP to a sidecar (no gRPC dependency in the image). In ECS the ADOT collector forwards to X-Ray; it's **non-essential**, so if it crashes the app keeps serving and only traces are lost. Its pipeline is passed explicitly (`AOT_CONFIG_CONTENT`), not taken from a file inside the image.
+- **Sampling:** parent-based, decided once at the API: 100 % in dev/staging, 10 % in prod. The worker inherits the decision through the `traceparent` SQS attribute, so a trace is complete or absent, never half there.
+- **What's traced:** HTTP server spans (health checks excluded), SQL, SQS send/process (producer → consumer link), and a span **per Gemini attempt** with model, tokens, outcome and breaker state. Log lines carry `trace_id` and `xray_trace_id`.
+- **What isn't:** S3 (aioboto3 has no instrumentation) and Gemini's raw HTTP (see P2). The job event timeline covers S3 timings.
+
+#### D7. WAF as a backstop, not a quota system
+- Per-IP rate limit (2,000 / 5 min → 429 with `Retry-After`) and AWS's known-bad-inputs rules. **Not** the popular Common Rule Set: its `SizeRestrictions_BODY` rule blocks bodies over 8 KB, i.e. every upload. Per-tenant quotas still need an API gateway with usage plans (carried forward).
+
+### 7.4 Problems we hit (and how we solved them)
+
+| # | Problem | Root cause | Fix / lesson |
+|---|---|---|---|
+| P1 | OTel SQLAlchemy instrumentation refused to run | It declares `sqlalchemy < 2.1`; we run 2.1.6 | It only uses cursor-execute event hooks, unchanged in 2.1, so `skip_dep_check=True`, **guarded by an integration test** that proves SQL spans appear on real Postgres. **Lesson:** a version gate is a claim, not a fact; verify, then pin the verification in a test |
+| P2 | httpx instrumentation did nothing | google-genai 3.1 uses **`httpx2`**, a different package; httpx isn't even installed | Removed the dependency; the pipeline's own `generate_content` span measures the same call with more useful attributes. **Lesson:** check what a library actually imports before instrumenting it (found only by running it live) |
+| P3 | **Phase 6 bug:** in AWS, every reaper run would fail | The reaper re-enqueues onto the *jobs* queue, but the worker's IAM policy only allowed `SendMessage` to the replay queue. moto doesn't enforce IAM, so no local test could catch it | Policy fixed while rewriting the stack. **Lesson:** emulators test behaviour, not permissions; review IAM whenever a component gains a new call |
+| P4 | Budget filter would never match | In HCL, `$${` is the escape for a literal `${`, so `"user:Environment$${var.environment}"` is a fixed string | `format("user:Environment$%s", ...)` |
+| P5 | `services-stable` waiter unusable for canaries | It gives up after 10 minutes, and a canary takes ~15; it also can't tell "rolled back" from "succeeded" | Poll the ECS *service deployment* until a terminal status; print the reason and triggering alarm on rollback |
+| P6 | `terraform validate` ignores tfvars; `console` needs a backend | Validation and evaluation are different stages | `check_tfvars.sh`: throwaway copy + local backend override + `terraform console` per env, in CI |
+| P7 | Terraform rejected the sidecar list | A conditional can't return tuples of different lengths | Filtered `for` expression |
+
+### 7.5 Verification evidence
+
+| Check | Result |
+|---|---|
+| ruff, `mypy --strict` (66 files) | Clean |
+| Tests | **242 passed**, 93 % coverage |
+| Terraform | `fmt` clean; `validate` OK for `shared` and `stack` (AWS provider **6.75.0**, including CANARY strategy, deployment alarms, advanced LB configuration) |
+| tfvars | All three environments evaluate against the stack's variables (`check_tfvars.sh`) |
+| Workflows / scripts | actionlint and shellcheck clean |
+| Trace propagation (unit) | API span → SQS `traceparent` → worker span is a child of the producer; same trace id inside the handler; failures mark the span ERROR; no context → new trace |
+| SQL spans (integration, real Postgres) | Child spans with `db.system=postgresql` and the statement, on SQLAlchemy 2.1.6 |
+| **e2e_check.py against the live local stack** | 10/10 checks: readiness, schemas, async 202, idempotent replay, job COMPLETED with total **1487.50**, sync extraction correct; $0.0024 |
+| **Live trace (Jaeger)** | One trace across `docintel-api` and `docintel-worker`: `POST /api/v1/extract` → `jobs send` → `jobs process` → 3 × `generate_content` (primary timeout 25.2 s, primary failure 13.6 s, fallback success 2.5 s with 778 output tokens) + 18 SQL spans. The worker's log line carried the same `trace_id` |
+
+### 7.6 Phase 7 exit criteria
+
+| Criterion | Status |
+|---|---|
+| Prod and staging byte-identical except tfvars | ✅ By construction (one root module) + CI evaluates every tfvars |
+| A canary with a failing health check rolls back automatically | ⏳ Configured and validated; drill procedure written ([deploy-and-rollback.md](runbooks/deploy-and-rollback.md)). **Needs an AWS account to run** |
+| RDS restore drill succeeds and its RTO is recorded | ⏳ Script written and lint-clean ([rds_restore_drill.sh](../scripts/rds_restore_drill.sh)); **needs an AWS account to run** |
+
+### 7.7 Known limitations carried forward
+
+- **Nothing applied to AWS yet**; both drills pending. The first apply will surface what validation can't (IAM propagation, quotas, canary runtime behaviour).
+- Single account for all environments (D1).
+- Per-tenant quotas: WAF limits per IP only; API gateway usage plans needed.
+- Deployment alarms watch the whole LB (D2); breaker-open backlog scales workers out pointlessly (D3).
+- No RTO target exists yet; the first restore drill sets the baseline.
+
+### 7.8 Likely interview questions, with answers
+
+**"How do you keep staging and prod from drifting?"**
+There's one Terraform root module, applied with a different tfvars file per environment, so there is literally one structure. Anything that decides cost, resilience or data safety (NAT per AZ, Multi-AZ, backup retention, deletion protection) is a variable with no default, so a new environment can't quietly inherit dev's settings. CI evaluates every tfvars file against the variables on each commit.
+
+**"Walk me through a deploy."**
+CI passes on main; we build the image once, tagged with the commit SHA. Dev deploys automatically; staging deploys, runs a smoke test and an end-to-end check against real Gemini; prod waits for a reviewer. Each deploy registers task definitions, snapshots the database in staging and prod, runs migrations as a one-off task, then the API goes out as a canary: 10 % of traffic for 10 minutes, then everything, with the old tasks kept five more minutes. Failing health checks or a 5xx alarm roll it back automatically, and the pipeline fails with the reason.
+
+**"Why did your smoke test check the version number?"**
+Because a rolled-back canary still returns 200: from the old revision. A health check alone would report success on a deploy that ECS just undid. Waiting for the new SHA turns a silent rollback into a failed pipeline.
+
+**"Why not ALBRequestCountPerTarget for autoscaling?"**
+It's bound to one target group, and with blue/green deploys traffic moves between two. After the first swap it would track the idle group and see zero. I used metric math, requests divided by running tasks, which doesn't care which group is live. Same trick for workers with queue depth per task, which also removed the Lambda the plan called for.
+
+**"How does tracing cross the queue?"**
+The publisher injects the W3C `traceparent` into SQS message attributes, and the worker starts its span with that as the parent. Sampling is decided once at the API and inherited, so a trace is either complete or absent. In the local run, one trace showed the whole job: a 135 ms HTTP request, then 42 seconds in the worker, of which 25 were a primary-model timeout and 13.6 a second failure before the fallback answered in 2.5 seconds. That's the kind of thing logs make you reconstruct and a trace just shows.
+
+**"Tell me about a dependency that didn't do what it said."**
+Two in one phase. The SQLAlchemy instrumentation refused to run on our version because it declares support below 2.1. I checked what it hooks, cursor-execute events that haven't changed, skipped the check, and wrote an integration test that fails if SQL spans ever disappear. The httpx instrumentation did nothing at all: the Gemini SDK had moved to a package called httpx2. I only found that by running it, and removed the dependency.
+
+**Numbers to remember:** canary 10 % · 10 min bake · old revision kept 5 min · burst alarm ≥ 5 5xx/min, 2 of 3 · api 120 req/min/task · worker 96 queued/task · PITR 1/7/14 days · 5 pre-migration snapshots kept · prod trace sampling 10 % · WAF 2,000 req/IP/5 min · 242 tests / 93 % coverage.

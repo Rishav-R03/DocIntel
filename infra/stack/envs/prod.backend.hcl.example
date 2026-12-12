@@ -1,0 +1,6 @@
+# cp envs/prod.backend.hcl.example envs/prod.backend.hcl && terraform init -reconfigure -backend-config=envs/prod.backend.hcl
+bucket       = "CHANGE-ME-terraform-state"
+key          = "docintel/prod/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

@@ -1,0 +1,6 @@
+# cp envs/staging.backend.hcl.example envs/staging.backend.hcl && terraform init -reconfigure -backend-config=envs/staging.backend.hcl
+bucket       = "CHANGE-ME-terraform-state"
+key          = "docintel/staging/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

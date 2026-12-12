@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     reaper_stuck_after_s: float = Field(default=1800.0, gt=0)  # > 15 min backoff + visibility
     reaper_give_up_after_s: float = Field(default=72_000.0, gt=0)  # 20 h: before source expiry
 
+    # ---- tracing (OpenTelemetry -> OTLP/HTTP; endpoint from OTEL_EXPORTER_OTLP_ENDPOINT)
+    tracing_enabled: bool = False
+    tracing_sample_ratio: float = Field(default=1.0, ge=0, le=1)  # of new (root) traces
+
     # ---- live progress (SSE)
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
     sse_max_duration_s: float = Field(default=600.0, gt=0)

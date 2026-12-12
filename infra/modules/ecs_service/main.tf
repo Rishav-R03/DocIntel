@@ -43,6 +43,37 @@ locals {
   }
   # A `{ for ... }` expression yields an object, so mixed value types are fine; drop nulls.
   container = { for k, v in local.container_raw : k => v if v != null }
+
+  # Minimal, explicit collector pipeline (no reliance on configs baked into the image): OTLP/HTTP
+  # on localhost only, batched, to X-Ray. Non-essential: if it dies, the app keeps serving and
+  # only traces are lost.
+  collector_config = yamlencode({
+    receivers  = { otlp = { protocols = { http = { endpoint = "127.0.0.1:4318" } } } }
+    processors = { batch = { timeout = "5s" } }
+    exporters  = { awsxray = { region = var.region } }
+    service = {
+      pipelines = { traces = { receivers = ["otlp"], processors = ["batch"], exporters = ["awsxray"] } }
+    }
+  })
+  collector = {
+    name                   = "otel-collector"
+    image                  = var.otel_collector_image
+    essential              = false
+    readonlyRootFilesystem = true
+    memoryReservation      = 64
+    environment            = [{ name = "AOT_CONFIG_CONTENT", value = local.collector_config }]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.this.name
+        awslogs-region        = var.region
+        awslogs-stream-prefix = "otel"
+      }
+    }
+  }
+  # (a conditional can't return tuples of different lengths; a filtered for-expression can)
+  containers = [for c in [local.container, local.collector] : c if c.name != "otel-collector" || var.tracing_enabled]
+  canary     = var.deployment_strategy == "CANARY"
 }
 
 resource "aws_cloudwatch_log_group" "this" {
@@ -103,6 +134,43 @@ resource "aws_iam_role_policy" "task" {
   policy = var.task_role_policy_json
 }
 
+data "aws_iam_policy_document" "xray" {
+  statement {
+    actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"] # sampling is decided in the SDK
+    resources = ["*"]                                                 # X-Ray has no resource-level permissions
+  }
+}
+
+resource "aws_iam_role_policy" "xray" {
+  count  = var.tracing_enabled ? 1 : 0
+  name   = "xray-write"
+  role   = aws_iam_role.task.id
+  policy = data.aws_iam_policy_document.xray.json
+}
+
+# ECS itself shifts listener weights during a canary; it needs a role to do so.
+data "aws_iam_policy_document" "assume_ecs" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ecs.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "infrastructure" {
+  count              = local.canary ? 1 : 0
+  name               = "${var.name}-ecs-lb"
+  assume_role_policy = data.aws_iam_policy_document.assume_ecs.json
+}
+
+resource "aws_iam_role_policy_attachment" "infrastructure" {
+  count      = local.canary ? 1 : 0
+  role       = aws_iam_role.infrastructure[0].name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonECSInfrastructureRolePolicyForLoadBalancers"
+}
+
 # ------------------------------------------------------------------ task definition
 resource "aws_ecs_task_definition" "this" {
   family                   = var.name
@@ -112,7 +180,7 @@ resource "aws_ecs_task_definition" "this" {
   memory                   = var.memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
-  container_definitions    = jsonencode([local.container])
+  container_definitions    = jsonencode(local.containers)
 
   volume {
     name = "tmp" # Fargate ephemeral storage; the only writable path with a read-only root FS
@@ -175,12 +243,46 @@ resource "aws_ecs_service" "this" {
       target_group_arn = load_balancer.value
       container_name   = local.container_name
       container_port   = var.port
+
+      dynamic "advanced_configuration" {
+        for_each = local.canary ? [1] : []
+        content {
+          alternate_target_group_arn = var.alternate_target_group_arn
+          production_listener_rule   = var.production_listener_rule_arn
+          role_arn                   = aws_iam_role.infrastructure[0].arn
+        }
+      }
+    }
+  }
+
+  # CANARY: new revision in the idle target group -> canary_percent of traffic for
+  # canary_bake_minutes -> 100 % -> old revision kept bake_time_minutes for instant rollback.
+  # Any deployment alarm firing, or tasks failing health checks (circuit breaker), rolls back.
+  deployment_configuration {
+    strategy             = var.deployment_strategy
+    bake_time_in_minutes = local.canary ? var.bake_time_minutes : null
+
+    dynamic "canary_configuration" {
+      for_each = local.canary ? [1] : []
+      content {
+        canary_percent              = var.canary_percent
+        canary_bake_time_in_minutes = var.canary_bake_minutes
+      }
     }
   }
 
   deployment_circuit_breaker {
     enable   = true
     rollback = true
+  }
+
+  dynamic "alarms" {
+    for_each = length(var.deployment_alarm_names) > 0 ? [1] : []
+    content {
+      alarm_names = var.deployment_alarm_names
+      enable      = true
+      rollback    = true
+    }
   }
 
   lifecycle {
@@ -212,6 +314,132 @@ resource "aws_appautoscaling_policy" "cpu" {
     scale_in_cooldown  = 300
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+# Several target-tracking policies on one service: scale OUT when any is above target, scale IN
+# only when all are below. Both use "per running task" metric math instead of the predefined
+# ALBRequestCountPerTarget, which is bound to ONE target group and would track the idle group
+# after a blue/green swap. RunningTaskCount comes from Container Insights (enabled on the cluster).
+locals {
+  running_tasks_metric = {
+    namespace   = "ECS/ContainerInsights"
+    metric_name = "RunningTaskCount"
+    dimensions  = { ClusterName = var.cluster_name, ServiceName = var.name }
+  }
+}
+
+resource "aws_appautoscaling_policy" "requests" {
+  count              = var.enable_autoscaling && var.request_count_per_task_target != null ? 1 : 0
+  name               = "${var.name}-requests-per-task"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = var.request_count_per_task_target
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+
+    customized_metric_specification {
+      metrics {
+        id          = "requests"
+        return_data = false
+        metric_stat {
+          stat = "Sum"
+          metric {
+            namespace   = "AWS/ApplicationELB"
+            metric_name = "RequestCount"
+            dimensions {
+              name  = "LoadBalancer"
+              value = var.lb_arn_suffix
+            }
+          }
+        }
+      }
+      metrics {
+        id          = "tasks"
+        return_data = false
+        metric_stat {
+          stat = "Average"
+          metric {
+            namespace   = local.running_tasks_metric.namespace
+            metric_name = local.running_tasks_metric.metric_name
+            dynamic "dimensions" {
+              for_each = local.running_tasks_metric.dimensions
+              content {
+                name  = dimensions.key
+                value = dimensions.value
+              }
+            }
+          }
+        }
+      }
+      metrics {
+        id          = "per_task"
+        expression  = "requests / IF(tasks > 0, tasks, 1)"
+        label       = "Requests per task"
+        return_data = true
+      }
+    }
+  }
+}
+
+resource "aws_appautoscaling_policy" "backlog" {
+  count              = var.enable_autoscaling && var.backlog_per_task_target != null ? 1 : 0
+  name               = "${var.name}-backlog-per-task"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = var.backlog_per_task_target
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+
+    customized_metric_specification {
+      metrics {
+        id          = "backlog"
+        return_data = false
+        metric_stat {
+          stat = "Maximum"
+          metric {
+            namespace   = "AWS/SQS"
+            metric_name = "ApproximateNumberOfMessagesVisible"
+            dimensions {
+              name  = "QueueName"
+              value = var.backlog_queue_name
+            }
+          }
+        }
+      }
+      metrics {
+        id          = "tasks"
+        return_data = false
+        metric_stat {
+          stat = "Average"
+          metric {
+            namespace   = local.running_tasks_metric.namespace
+            metric_name = local.running_tasks_metric.metric_name
+            dynamic "dimensions" {
+              for_each = local.running_tasks_metric.dimensions
+              content {
+                name  = dimensions.key
+                value = dimensions.value
+              }
+            }
+          }
+        }
+      }
+      metrics {
+        id          = "per_task"
+        expression  = "backlog / IF(tasks > 0, tasks, 1)"
+        label       = "Queued jobs per task"
+        return_data = true
+      }
     }
   }
 }

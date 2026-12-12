@@ -1,38 +1,41 @@
 data "aws_caller_identity" "current" {}
 
+# Created once per account by infra/shared: images are built once and promoted, never rebuilt.
+data "aws_ecr_repository" "app" {
+  name = "docintel"
+}
+
 locals {
   name       = "docintel-${var.environment}"
   account_id = data.aws_caller_identity.current.account_id
-  image      = "${module.ecr.repository_url}:${var.image_tag}"
+  image      = "${data.aws_ecr_repository.app.repository_url}:${var.image_tag}"
+  tracing    = var.tracing_sample_ratio > 0
 }
 
 # ------------------------------------------------------------------ foundation
 module "network" {
-  source             = "../../modules/network"
-  name               = local.name
-  region             = var.region
-  azs                = var.azs
-  single_nat_gateway = true # dev: one NAT; prod: one per AZ
-}
-
-module "ecr" {
-  source = "../../modules/ecr"
-  name   = "docintel" # one repository shared by every environment; images are promoted, not rebuilt
+  source                     = "../modules/network"
+  name                       = local.name
+  region                     = var.region
+  azs                        = var.azs
+  cidr_block                 = var.vpc_cidr
+  single_nat_gateway         = var.single_nat_gateway
+  enable_interface_endpoints = var.enable_interface_endpoints
 }
 
 module "storage" {
-  source        = "../../modules/storage"
+  source        = "../modules/storage"
   bucket_name   = "${local.name}-${local.account_id}" # bucket names are global
-  force_destroy = true                                # dev only
+  force_destroy = !var.protect_data
 }
 
 module "jobs_queue" {
-  source = "../../modules/queue"
+  source = "../modules/queue"
   name   = "${local.name}-jobs"
 }
 
 module "audit_replay_queue" {
-  source = "../../modules/queue"
+  source = "../modules/queue"
   name   = "${local.name}-audit-replay"
   # With the handler's 30 s..15 min backoff, 20 receives ride out ~4 h of database outage
   # before the DLQ (3 receives x 180 s = 9 min was too short; found in a live drill).
@@ -40,34 +43,89 @@ module "audit_replay_queue" {
 }
 
 module "database" {
-  source                     = "../../modules/database"
+  source                     = "../modules/database"
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
   allowed_security_group_ids = [module.api.security_group_id, module.worker.security_group_id]
-  instance_class             = "db.t4g.micro"
-  multi_az                   = false
-  deletion_protection        = false # dev only
-  skip_final_snapshot        = true  # dev only
+  instance_class             = var.db_instance_class
+  multi_az                   = var.db_multi_az
+  backup_retention_days      = var.db_backup_retention_days
+  deletion_protection        = var.protect_data
+  skip_final_snapshot        = !var.protect_data
 }
 
 module "cluster" {
-  source = "../../modules/ecs_cluster"
+  source = "../modules/ecs_cluster"
   name   = local.name
 }
 
+# ------------------------------------------------------------------ edge: DNS, TLS, ALB, WAF
+locals {
+  manage_dns      = var.domain_name != null && var.hosted_zone_id != null
+  certificate_arn = local.manage_dns ? aws_acm_certificate_validation.api[0].certificate_arn : var.certificate_arn
+}
+
+resource "aws_acm_certificate" "api" {
+  count             = local.manage_dns ? 1 : 0
+  domain_name       = var.domain_name
+  validation_method = "DNS" # renews automatically for as long as the validation record exists
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_route53_record" "certificate_validation" {
+  for_each = local.manage_dns ? {
+    for o in aws_acm_certificate.api[0].domain_validation_options : o.domain_name => o
+  } : {}
+  zone_id         = var.hosted_zone_id
+  name            = each.value.resource_record_name
+  type            = each.value.resource_record_type
+  records         = [each.value.resource_record_value]
+  ttl             = 300
+  allow_overwrite = true
+}
+
+resource "aws_acm_certificate_validation" "api" {
+  count                   = local.manage_dns ? 1 : 0
+  certificate_arn         = aws_acm_certificate.api[0].arn
+  validation_record_fqdns = [for r in aws_route53_record.certificate_validation : r.fqdn]
+}
+
 module "alb" {
-  source          = "../../modules/alb"
-  name            = "${local.name}-api"
-  vpc_id          = module.network.vpc_id
-  subnet_ids      = module.network.public_subnet_ids
-  certificate_arn = var.certificate_arn
+  source              = "../modules/alb"
+  name                = "${local.name}-api"
+  vpc_id              = module.network.vpc_id
+  subnet_ids          = module.network.public_subnet_ids
+  certificate_arn     = local.certificate_arn
+  deletion_protection = var.protect_data
+}
+
+resource "aws_route53_record" "api" {
+  count   = local.manage_dns ? 1 : 0
+  zone_id = var.hosted_zone_id
+  name    = var.domain_name
+  type    = "A"
+  alias {
+    name                   = module.alb.dns_name
+    zone_id                = module.alb.zone_id
+    evaluate_target_health = true
+  }
+}
+
+module "waf" {
+  count               = var.waf_rate_limit_per_5min == null ? 0 : 1
+  source              = "../modules/waf"
+  name                = "${local.name}-api"
+  alb_arn             = module.alb.arn
+  rate_limit_per_5min = var.waf_rate_limit_per_5min
 }
 
 # Container only: the value is set out of band (`aws secretsmanager put-secret-value`) so it never
 # lands in Terraform state. Injected into the api and worker tasks below. ECS refuses to start a
-# task whose referenced secret has no value, so put the value BEFORE the first apply that deploys
-# tasks (README "Deploying to AWS"). Rotation = put a new value + force a new deployment.
+# task whose referenced secret has no value, so put the value BEFORE the first deploy
+# (infra/README.md). Rotation = put a new value + force a new deployment.
 resource "aws_secretsmanager_secret" "gemini_api_key" {
   name                    = "${local.name}/gemini-api-key"
   recovery_window_in_days = 7
@@ -77,20 +135,27 @@ resource "aws_secretsmanager_secret" "gemini_api_key" {
 locals {
   db_secret = module.database.master_user_secret_arn
 
-  app_environment = {
-    DOCINTEL_ENV                  = var.environment
-    DOCINTEL_LOG_LEVEL            = "INFO"
-    DOCINTEL_DB_HOST              = module.database.address
-    DOCINTEL_DB_PORT              = tostring(module.database.port)
-    DOCINTEL_DB_NAME              = module.database.db_name
-    DOCINTEL_DB_SSL_MODE          = "verify-full"
-    DOCINTEL_DB_SSL_ROOT_CERT     = "/etc/ssl/certs/rds-global-bundle.pem"
-    DOCINTEL_AWS_REGION           = var.region
-    DOCINTEL_S3_BUCKET            = module.storage.bucket_name
-    DOCINTEL_S3_KMS_KEY_ID        = module.storage.kms_key_arn
-    DOCINTEL_SQS_JOBS_URL         = module.jobs_queue.url
-    DOCINTEL_SQS_AUDIT_REPLAY_URL = module.audit_replay_queue.url
-  }
+  app_environment = merge(
+    {
+      DOCINTEL_ENV                  = var.environment
+      DOCINTEL_LOG_LEVEL            = var.log_level
+      DOCINTEL_DB_HOST              = module.database.address
+      DOCINTEL_DB_PORT              = tostring(module.database.port)
+      DOCINTEL_DB_NAME              = module.database.db_name
+      DOCINTEL_DB_SSL_MODE          = "verify-full"
+      DOCINTEL_DB_SSL_ROOT_CERT     = "/etc/ssl/certs/rds-global-bundle.pem"
+      DOCINTEL_AWS_REGION           = var.region
+      DOCINTEL_S3_BUCKET            = module.storage.bucket_name
+      DOCINTEL_S3_KMS_KEY_ID        = module.storage.kms_key_arn
+      DOCINTEL_SQS_JOBS_URL         = module.jobs_queue.url
+      DOCINTEL_SQS_AUDIT_REPLAY_URL = module.audit_replay_queue.url
+    },
+    local.tracing ? {
+      DOCINTEL_TRACING_ENABLED      = "true"
+      DOCINTEL_TRACING_SAMPLE_RATIO = tostring(var.tracing_sample_ratio)
+      OTEL_EXPORTER_OTLP_ENDPOINT   = "http://127.0.0.1:4318" # the collector sidecar
+    } : {},
+  )
 
   # ECS resolves JSON keys inside the RDS-managed secret: <arn>:<json-key>::
   app_secrets = {
@@ -151,14 +216,14 @@ data "aws_iam_policy_document" "worker" {
     resources = [module.jobs_queue.arn, module.audit_replay_queue.arn]
   }
   statement {
-    sid       = "PublishAuditReplay"
+    sid       = "PublishJobsAndAuditReplay" # the reaper re-enqueues stuck jobs
     actions   = ["sqs:SendMessage"]
-    resources = [module.audit_replay_queue.arn]
+    resources = [module.jobs_queue.arn, module.audit_replay_queue.arn]
   }
 }
 
 module "api" {
-  source                    = "../../modules/ecs_service"
+  source                    = "../modules/ecs_service"
   name                      = "${local.name}-api"
   region                    = var.region
   cluster_arn               = module.cluster.arn
@@ -177,14 +242,26 @@ module "api" {
     "CMD", "python", "-c",
     "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)",
   ]
-  desired_count      = 1
-  min_capacity       = 1
-  max_capacity       = 4
-  cpu_target_percent = 70 # PRD NFR; request-count scaling added in Phase 7
+  tracing_enabled = local.tracing
+
+  # Canary: 10 % of traffic to the new revision for canary_bake_minutes, then 100 %; the deployment
+  # alarms or failing health checks roll it back automatically.
+  deployment_strategy          = "CANARY"
+  alternate_target_group_arn   = module.alb.alternate_target_group_arn
+  production_listener_rule_arn = module.alb.listener_rule_arn
+  canary_bake_minutes          = var.canary_bake_minutes
+  deployment_alarm_names       = module.observability.deployment_alarm_names
+
+  desired_count                 = var.api_capacity.min
+  min_capacity                  = var.api_capacity.min
+  max_capacity                  = var.api_capacity.max
+  cpu_target_percent            = 70
+  lb_arn_suffix                 = module.alb.arn_suffix
+  request_count_per_task_target = 120 # 2 req/s per task: sync calls hold a slot for up to 30 s
 }
 
 module "worker" {
-  source                = "../../modules/ecs_service"
+  source                = "../modules/ecs_service"
   name                  = "${local.name}-worker"
   region                = var.region
   cluster_arn           = module.cluster.arn
@@ -197,27 +274,33 @@ module "worker" {
   secrets               = local.app_secrets
   secret_arns           = local.app_secret_arns
   task_role_policy_json = data.aws_iam_policy_document.worker.json
-  capacity_provider     = "FARGATE_SPOT" # dev: interruptions are fine, SQS redelivers
-  desired_count         = 1
-  min_capacity          = 1
-  max_capacity          = 4
+  capacity_provider     = var.worker_capacity_provider
+  tracing_enabled       = local.tracing
+  desired_count         = var.worker_capacity.min
+  min_capacity          = var.worker_capacity.min
+  max_capacity          = var.worker_capacity.max
+  # 16 jobs in flight per task x (2 min acceptable queue wait / ~20 s per job) = ~96 queued per task.
+  backlog_queue_name      = module.jobs_queue.name
+  backlog_per_task_target = 96
 }
 
 # ------------------------------------------------------------------ CI/CD
 module "ci_deploy_role" {
-  source               = "../../modules/ci_oidc"
-  name                 = "${local.name}-github-deploy"
-  region               = var.region
-  github_repository    = var.github_repository
-  github_environment   = var.environment
-  create_oidc_provider = var.create_github_oidc_provider
-  ecr_repository_arn   = module.ecr.repository_arn
-  ecs_cluster_name     = module.cluster.name
-  task_family_prefix   = local.name
+  source             = "../modules/ci_oidc"
+  name               = "${local.name}-github-deploy"
+  region             = var.region
+  github_repository  = var.github_repository
+  github_environment = var.environment
+  ecr_repository_arn = data.aws_ecr_repository.app.arn
+  allow_image_push   = var.environment == "dev" # dev builds; staging/prod deploy the same image
+  db_instance_arn    = var.snapshot_before_migrations ? module.database.arn : null
+  ecs_cluster_name   = module.cluster.name
+  task_family_prefix = local.name
   passable_role_arns = [
     module.api.task_role_arn, module.api.execution_role_arn,
     module.worker.task_role_arn, module.worker.execution_role_arn,
   ]
+  passable_infrastructure_role_arns = module.api.infrastructure_role_arns
 }
 
 # ------------------------------------------------------------------ maintenance + observability
@@ -294,11 +377,12 @@ resource "aws_scheduler_schedule" "retention" {
 }
 
 module "observability" {
-  source               = "../../modules/observability"
+  source               = "../modules/observability"
   name                 = local.name
   region               = var.region
   environment          = var.environment
   daily_cost_alarm_usd = var.daily_cost_alarm_usd
+  monthly_budget_usd   = var.monthly_budget_usd
   alarm_email          = var.alarm_email
   replay_dlq_name      = module.audit_replay_queue.dlq_name
   jobs_dlq_name        = module.jobs_queue.dlq_name

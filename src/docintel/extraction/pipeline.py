@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import Any
 
 import structlog
+from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ValidationError
 
 from docintel.domain.errors import (
@@ -41,6 +42,7 @@ from docintel.extraction.resilience import DeadlineExceededError, RetryPolicy, w
 from docintel.metrics import emit_circuit_state, emit_model_attempt
 from docintel.schemas.common import Extracted, ExtractionWarning
 from docintel.schemas.registry import SchemaSpec
+from docintel.tracing import tracer
 
 log = structlog.get_logger(__name__)
 
@@ -330,26 +332,54 @@ class ExtractionPipeline:
             breaker = self._breakers[model]
             breaker.before_call()  # raises CircuitOpenError: handled by _call as a failover
             outcome = "abandoned"  # cancelled mid-call: neither success nor failure
-            try:
-                response = await self._gemini.generate(
-                    document=document,
-                    mime_type=mime_type,
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    prompt=prompt,
-                    json_schema=spec.json_schema,
-                    thinking_level=thinking_level_for(model),
-                    max_output_tokens=max_tokens,
-                    timeout_s=remaining,
-                    model=model,
-                )
-                outcome = "success"
-                return response
-            except GeminiCallError as exc:
-                # Only availability failures trip the breaker; a 400 means the provider is up.
-                outcome = "failure" if exc.retryable else "success"
-                raise
-            finally:
-                breaker.record(outcome)
+            with tracer().start_as_current_span(
+                f"generate_content {model}",
+                kind=SpanKind.CLIENT,
+                attributes={  # OpenTelemetry GenAI semantic conventions
+                    "gen_ai.operation.name": "generate_content",
+                    "gen_ai.provider.name": "gcp.gemini",
+                    "gen_ai.request.model": model,
+                    "gen_ai.request.max_tokens": max_tokens,
+                    "docintel.schema_id": spec.schema_id,
+                    "docintel.timeout_s": round(remaining, 1),
+                    "docintel.breaker.state": str(breaker.state),
+                },
+            ) as span:
+                try:
+                    response = await self._gemini.generate(
+                        document=document,
+                        mime_type=mime_type,
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        prompt=prompt,
+                        json_schema=spec.json_schema,
+                        thinking_level=thinking_level_for(model),
+                        max_output_tokens=max_tokens,
+                        timeout_s=remaining,
+                        model=model,
+                    )
+                    outcome = "success"
+                    span.set_attributes(
+                        {
+                            "gen_ai.usage.input_tokens": response.usage.input_tokens or 0,
+                            "gen_ai.usage.output_tokens": response.usage.output_tokens or 0,
+                            "docintel.thinking_tokens": response.usage.thought_tokens or 0,
+                            "gen_ai.response.finish_reasons": [str(response.status)],
+                        }
+                    )
+                    return response
+                except GeminiCallError as exc:
+                    # Only availability failures trip the breaker; a 400 means the provider is up.
+                    outcome = "failure" if exc.retryable else "success"
+                    span.set_attributes(
+                        {
+                            "error.type": exc.error_type or type(exc).__name__,
+                            "docintel.retryable": exc.retryable,
+                        }
+                    )
+                    raise
+                finally:
+                    span.set_attribute("docintel.breaker.outcome", outcome)
+                    breaker.record(outcome)
 
         return attempt
 

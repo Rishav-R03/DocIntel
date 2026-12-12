@@ -13,6 +13,7 @@ from structlog.types import EventDict, Processor, WrappedLogger
 
 from docintel.metrics import configure_metrics
 from docintel.settings import Settings
+from docintel.tracing import add_trace_ids
 
 # Structured tracebacks WITHOUT frame locals. structlog's default ``dict_tracebacks`` serialises
 # every frame's local variables, which put the database password (asyncpg connect frames) and
@@ -54,6 +55,7 @@ def configure_logging(settings: Settings) -> None:
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True, key="ts"),
         _static_fields(settings),
+        add_trace_ids,  # no-op unless a span is active
     ]
     renderer: list[Processor] = (
         [_STRUCTURED_TRACEBACKS, structlog.processors.JSONRenderer()]

@@ -86,8 +86,12 @@ resource "aws_lb" "this" {
   enable_deletion_protection = var.deletion_protection
 }
 
+# Two target groups for ECS-native canary/blue-green deploys: ECS registers the new revision's
+# tasks in whichever group is idle, shifts the listener rule's weights, then retires the old one.
+# "blue"/"green" are just slots; neither is permanently live.
 resource "aws_lb_target_group" "this" {
-  name                 = var.name
+  for_each             = toset(["blue", "green"])
+  name                 = "${var.name}-${each.key}"
   port                 = var.target_port
   protocol             = "HTTP"
   target_type          = "ip"
@@ -112,8 +116,12 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-3-2021-06" # TLS 1.3 only (NFR-06)
   certificate_arn   = var.certificate_arn
   default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.this.arn
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      status_code  = "404"
+      message_body = "{\"title\":\"Not found\",\"status\":404}"
+    }
   }
 }
 
@@ -123,8 +131,7 @@ resource "aws_lb_listener" "http" {
   protocol          = "HTTP"
 
   default_action {
-    type             = local.https ? "redirect" : "forward"
-    target_group_arn = local.https ? null : aws_lb_target_group.this.arn
+    type = local.https ? "redirect" : "fixed-response"
 
     dynamic "redirect" {
       for_each = local.https ? [1] : []
@@ -134,10 +141,52 @@ resource "aws_lb_listener" "http" {
         status_code = "HTTP_301"
       }
     }
+    dynamic "fixed_response" {
+      for_each = local.https ? [] : [1]
+      content {
+        content_type = "application/json"
+        status_code  = "404"
+        message_body = "{\"title\":\"Not found\",\"status\":404}"
+      }
+    }
+  }
+}
+
+# The "production listener rule" ECS shifts during a deploy. Terraform creates it all-blue and
+# then ignores the weights, which belong to ECS from the first deployment on.
+resource "aws_lb_listener_rule" "app" {
+  listener_arn = local.https ? aws_lb_listener.https[0].arn : aws_lb_listener.http.arn
+  priority     = 10
+
+  condition {
+    path_pattern { values = ["/*"] }
+  }
+
+  action {
+    type = "forward"
+    forward {
+      target_group {
+        arn    = aws_lb_target_group.this["blue"].arn
+        weight = 100
+      }
+      target_group {
+        arn    = aws_lb_target_group.this["green"].arn
+        weight = 0
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [action]
   }
 }
 
 output "dns_name" { value = aws_lb.this.dns_name }
+output "zone_id" { value = aws_lb.this.zone_id }
 output "security_group_id" { value = aws_security_group.this.id }
-output "target_group_arn" { value = aws_lb_target_group.this.arn }
 output "arn_suffix" { value = aws_lb.this.arn_suffix } # CloudWatch LoadBalancer dimension
+output "arn" { value = aws_lb.this.arn }
+output "target_group_arn" { value = aws_lb_target_group.this["blue"].arn }
+output "alternate_target_group_arn" { value = aws_lb_target_group.this["green"].arn }
+output "listener_rule_arn" { value = aws_lb_listener_rule.app.arn }
+output "target_group_arn_suffixes" { value = [for tg in aws_lb_target_group.this : tg.arn_suffix] }

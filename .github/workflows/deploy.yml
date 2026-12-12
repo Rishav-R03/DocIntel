@@ -1,6 +1,13 @@
 name: Deploy
 
-# Runs only after CI succeeds on main, against the exact commit CI tested.
+# Promotion pipeline, run only after CI succeeds on main, against the exact commit CI tested:
+#
+#   build (once) -> dev (auto) -> staging (auto + smoke + e2e) -> prod (manual approval)
+#
+# The image is built ONCE and the same tag is deployed everywhere: prod runs bytes staging tested.
+# Prod's approval gate is the GitHub Environment "prod" protection rule (required reviewers),
+# configured in the repository settings, not here: so it can't be removed by editing this file
+# in a pull request.
 on:
   workflow_run:
     workflows: [CI]
@@ -13,53 +20,60 @@ permissions:
   id-token: write # GitHub OIDC -> AWS STS; no stored AWS keys
 
 concurrency:
-  group: deploy-dev
-  cancel-in-progress: false # never interrupt a half-finished deploy
+  group: deploy-pipeline
+  cancel-in-progress: false # never interrupt a half-finished deploy; later runs queue
 
 jobs:
-  deploy-dev:
+  build:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    environment: dev # protection rules + environment-scoped vars; also pins the OIDC `sub` claim
-    env:
-      AWS_REGION: ${{ vars.AWS_REGION }}
-      GIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    environment: dev # the dev deploy role is the only one allowed to push images
+    outputs:
+      git_sha: ${{ steps.sha.outputs.git_sha }}
     steps:
+      - id: sha
+        run: echo "git_sha=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.GIT_SHA }}
+          ref: ${{ steps.sha.outputs.git_sha }}
 
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
 
-      - name: Build & push image
+      - name: Build & push image (skipped if this commit was already built)
         env:
-          IMAGE: ${{ vars.ECR_REPOSITORY_URL }}:${{ env.GIT_SHA }}
+          IMAGE: ${{ vars.ECR_REPOSITORY_URL }}:${{ steps.sha.outputs.git_sha }}
+          GIT_SHA: ${{ steps.sha.outputs.git_sha }}
         run: |
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "$IMAGE already exists (re-run): not rebuilding"; exit 0
+          fi
           docker build --target runtime --build-arg GIT_SHA="$GIT_SHA" -t "$IMAGE" .
           docker push "$IMAGE"
 
-      - name: Migrate, then roll out api + worker
-        env:
-          IMAGE: ${{ vars.ECR_REPOSITORY_URL }}:${{ env.GIT_SHA }}
-          CLUSTER: ${{ vars.ECS_CLUSTER }}
-          API_SERVICE: ${{ vars.API_SERVICE }}
-          WORKER_SERVICE: ${{ vars.WORKER_SERVICE }}
-          API_TASK_FAMILY: ${{ vars.API_TASK_FAMILY }}
-          WORKER_TASK_FAMILY: ${{ vars.WORKER_TASK_FAMILY }}
-          SUBNETS: ${{ vars.PRIVATE_SUBNET_IDS }}
-          SECURITY_GROUP: ${{ vars.API_SECURITY_GROUP_ID }}
-        run: scripts/deploy_ecs.sh
+  dev:
+    needs: build
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: dev
+      git_sha: ${{ needs.build.outputs.git_sha }}
 
-      - name: Smoke test
-        run: |
-          for i in $(seq 1 20); do
-            if curl -fsS "${{ vars.API_BASE_URL }}/health/ready"; then exit 0; fi
-            sleep 6
-          done
-          echo "::error::health check did not pass after deploy"; exit 1
+  staging:
+    needs: [build, dev]
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: staging
+      git_sha: ${{ needs.build.outputs.git_sha }}
+      run_e2e: true
+
+  prod:
+    needs: [build, staging]
+    uses: ./.github/workflows/deploy-env.yml
+    with:
+      environment: prod
+      git_sha: ${{ needs.build.outputs.git_sha }}

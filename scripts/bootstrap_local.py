@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 ENDPOINT = os.environ["DOCINTEL_AWS_ENDPOINT_URL"]
 REGION = os.environ.get("DOCINTEL_AWS_REGION", "us-east-1")
 BUCKET = os.environ["DOCINTEL_S3_BUCKET"]
-# queue name -> max receives before the DLQ (mirrors infra/envs/dev/main.tf)
+# queue name -> max receives before the DLQ (mirrors infra/stack/main.tf)
 QUEUES = {
     os.environ[name].rsplit("/", 1)[-1]: max_receives
     for name, max_receives in (("DOCINTEL_SQS_JOBS_URL", 3), ("DOCINTEL_SQS_AUDIT_REPLAY_URL", 20))

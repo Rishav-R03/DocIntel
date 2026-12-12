@@ -32,6 +32,12 @@ variable "error_rate_percent" {
   default     = 5
 }
 
+variable "monthly_budget_usd" {
+  description = "AWS spend (all services, this environment's Environment tag) that alerts at 80 % forecast and 100 % actual. Null = no budget."
+  type        = number
+  default     = null
+}
+
 locals {
   ns            = "DocIntel"
   alarm_actions = [aws_sns_topic.alarms.arn]
@@ -42,6 +48,40 @@ locals {
 # aws/sns key, alarm payloads carry no customer data, and a dedicated CMK costs $1/month per env.
 resource "aws_sns_topic" "alarms" {
   name = "${var.name}-alarms"
+}
+
+data "aws_caller_identity" "current" {}
+
+# CloudWatch alarms publish under the default topic policy; AWS Budgets needs an explicit grant.
+data "aws_iam_policy_document" "alarms_topic" {
+  statement {
+    sid       = "OwnerAccount"
+    actions   = ["sns:Publish", "sns:Subscribe", "sns:GetTopicAttributes", "sns:SetTopicAttributes"]
+    resources = [aws_sns_topic.alarms.arn]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"]
+    }
+  }
+  statement {
+    sid       = "CloudWatchAndBudgets"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alarms.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["cloudwatch.amazonaws.com", "budgets.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+  }
+}
+
+resource "aws_sns_topic_policy" "alarms" {
+  arn    = aws_sns_topic.alarms.arn
+  policy = data.aws_iam_policy_document.alarms_topic.json
 }
 
 resource "aws_sns_topic_subscription" "email" {
@@ -237,5 +277,60 @@ resource "aws_cloudwatch_metric_alarm" "circuit_open" {
   ok_actions          = local.alarm_actions
 }
 
+# Deployment guard for canaries: an absolute count reacts at low traffic, where the rate alarm
+# (which needs >= 20 requests a minute) can't. Not routed to on-call: ECS acts on it by rolling the
+# deployment back, and the deploy job fails loudly. 2 of 3 minutes so one unlucky request doesn't.
+resource "aws_cloudwatch_metric_alarm" "api_5xx_burst" {
+  alarm_name          = "${var.name}-api-5xx-burst"
+  alarm_description   = "Deployment guard: 5+ target 5xx a minute. ECS rolls back an in-progress deployment when this fires."
+  namespace           = "AWS/ApplicationELB"
+  metric_name         = "HTTPCode_Target_5XX_Count"
+  dimensions          = { LoadBalancer = var.alb_arn_suffix }
+  statistic           = "Sum"
+  period              = 60
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = 5
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+}
+
+# Whole-environment AWS spend (needs the `Environment` cost-allocation tag activated once in
+# Billing). Complements the model-spend alarm: Gemini isn't on the AWS bill, NAT and RDS are.
+resource "aws_budgets_budget" "monthly" {
+  count        = var.monthly_budget_usd == null ? 0 : 1
+  name         = "${var.name}-monthly"
+  budget_type  = "COST"
+  limit_amount = tostring(var.monthly_budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+
+  cost_filter {
+    name   = "TagKeyValue"
+    values = [format("user:Environment$%s", var.environment)] # "$${" would be an escaped literal
+  }
+
+  notification {
+    comparison_operator       = "GREATER_THAN"
+    threshold                 = 80
+    threshold_type            = "PERCENTAGE"
+    notification_type         = "FORECASTED"
+    subscriber_sns_topic_arns = [aws_sns_topic.alarms.arn]
+  }
+  notification {
+    comparison_operator       = "GREATER_THAN"
+    threshold                 = 100
+    threshold_type            = "PERCENTAGE"
+    notification_type         = "ACTUAL"
+    subscriber_sns_topic_arns = [aws_sns_topic.alarms.arn]
+  }
+
+  depends_on = [aws_sns_topic_policy.alarms]
+}
+
 output "dashboard_name" { value = aws_cloudwatch_dashboard.cost.dashboard_name }
 output "alarm_topic_arn" { value = aws_sns_topic.alarms.arn }
+output "deployment_alarm_names" {
+  description = "Alarms that roll back an in-progress api deployment."
+  value       = [aws_cloudwatch_metric_alarm.api_5xx_burst.alarm_name, aws_cloudwatch_metric_alarm.api_5xx_rate.alarm_name]
+}

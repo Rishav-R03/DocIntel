@@ -109,3 +109,85 @@ variable "log_retention_days" {
   type    = number
   default = 30
 }
+
+# ------------------------------------------------------------------ deployments
+variable "deployment_strategy" {
+  description = "ROLLING (workers) or CANARY (behind the ALB: needs alternate TG + listener rule)."
+  type        = string
+  default     = "ROLLING"
+  validation {
+    condition     = contains(["ROLLING", "CANARY"], var.deployment_strategy)
+    error_message = "deployment_strategy must be ROLLING or CANARY."
+  }
+}
+
+variable "alternate_target_group_arn" {
+  type    = string
+  default = null
+}
+
+variable "production_listener_rule_arn" {
+  type    = string
+  default = null
+}
+
+variable "canary_percent" {
+  description = "Share of traffic the new revision gets during the canary step."
+  type        = number
+  default     = 10
+}
+
+variable "canary_bake_minutes" {
+  description = "How long the canary runs at canary_percent before ECS shifts the rest."
+  type        = number
+  default     = 10
+}
+
+variable "bake_time_minutes" {
+  description = "After 100 % shift, the old revision stays up this long so a rollback is instant."
+  type        = number
+  default     = 5
+}
+
+variable "deployment_alarm_names" {
+  description = "CloudWatch alarms that, if they fire during a deployment, roll it back automatically."
+  type        = list(string)
+  default     = []
+}
+
+# ------------------------------------------------------------------ extra autoscaling signals
+variable "lb_arn_suffix" {
+  description = "With request_count_per_task_target: scale on ALB requests per running task."
+  type        = string
+  default     = null
+}
+
+variable "request_count_per_task_target" {
+  description = "Target requests per task per minute (target-group independent, so it survives blue/green swaps)."
+  type        = number
+  default     = null
+}
+
+variable "backlog_queue_name" {
+  description = "With backlog_per_task_target: scale on visible SQS messages per running task."
+  type        = string
+  default     = null
+}
+
+variable "backlog_per_task_target" {
+  description = "Acceptable queued jobs per task = target queue wait / avg job time x concurrency."
+  type        = number
+  default     = null
+}
+
+# ------------------------------------------------------------------ tracing
+variable "tracing_enabled" {
+  description = "Adds an ADOT collector sidecar (OTLP on localhost:4318 -> X-Ray) and the X-Ray write permissions."
+  type        = bool
+  default     = false
+}
+
+variable "otel_collector_image" {
+  type    = string
+  default = "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"
+}

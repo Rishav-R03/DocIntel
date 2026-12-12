@@ -9,7 +9,7 @@
 Deletes run in small batches, each its own short transaction, so the job never holds long locks
 on tables the API and worker are writing to.
 
-Runs as a one-off ECS task on an EventBridge Scheduler cron (infra/envs/dev), with the API image.
+Runs as a one-off ECS task on an EventBridge Scheduler cron (infra/stack), with the API image.
 """
 
 import asyncio

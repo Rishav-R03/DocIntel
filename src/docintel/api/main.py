@@ -18,6 +18,7 @@ from docintel.api.routes import extract, health, jobs, schemas
 from docintel.ingestion.upload import MULTIPART_OVERHEAD_BYTES
 from docintel.logging import configure_logging
 from docintel.settings import Settings, get_settings
+from docintel.tracing import configure_tracing, instrument_app, shutdown_tracing
 from docintel.web import mount_demo_ui
 
 log = structlog.get_logger(__name__)
@@ -29,15 +30,19 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings)
+    configure_tracing(settings, component="api")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with resources_factory(settings) as resources:
-            app.state.settings = settings
-            app.state.resources = resources
-            log.info("api_started")
-            yield
-            log.info("api_stopping")
+        try:
+            async with resources_factory(settings) as resources:
+                app.state.settings = settings
+                app.state.resources = resources
+                log.info("api_started")
+                yield
+                log.info("api_stopping")
+        finally:
+            shutdown_tracing()  # flush buffered spans before the task exits
 
     is_prod = settings.env == "prod"
     app = FastAPI(
@@ -62,4 +67,5 @@ def create_app(
     if settings.env in ("local", "dev"):  # demo UI; never in staging/prod
         mount_demo_ui(app)
     install_problem_openapi(app)
+    instrument_app(app)
     return app

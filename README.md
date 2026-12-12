@@ -144,6 +144,15 @@ Errors are always [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `applicatio
 docker compose logs -f api worker
 ```
 
+**Traces (optional):** run the stack with tracing on and a local Jaeger, then open http://localhost:16686 and pick the `docintel-api` service. An async job is one trace: HTTP request → SQS → worker → each Gemini attempt (model, tokens, outcome) → SQL statements.
+
+```bash
+# PowerShell: $env:DOCINTEL_TRACING_ENABLED="true"; docker compose --profile tracing up -d
+DOCINTEL_TRACING_ENABLED=true docker compose --profile tracing up -d
+```
+
+Log lines inside a traced request carry `trace_id`, so a log line leads to its trace.
+
 ## 5. Run the tests
 
 ```bash
@@ -218,12 +227,13 @@ Inside compose, values set in `docker-compose.yml` take precedence over `.env`, 
 | `src/docintel/extraction/` | Gemini adapter, retry policy, pipeline, confidence scoring, pricing, prompts |
 | `src/docintel/schemas/` | Extraction schemas (wire + domain models, business rules) and the registry |
 | `src/docintel/worker/` | SQS consumers (`python -m docintel.worker`): jobs + audit replay |
+| `src/docintel/tracing.py` | OpenTelemetry setup, SQS trace propagation, log ↔ trace correlation (off unless enabled) |
 | `src/docintel/maintenance/` | Retention (nightly task) and the stuck-job reaper (runs in the worker) |
 | `src/docintel/persistence/` | SQLAlchemy async engine, ORM models, repositories |
 | `src/docintel/domain/` | Job states, IDs, queue messages, typed error codes |
 | `migrations/` | Alembic (hand-written; drift-checked against models in tests) |
-| `infra/` | Terraform modules + `envs/dev` ([infra/README.md](infra/README.md)) |
-| `scripts/` | `deploy_ecs.sh` (CI deploy), `bootstrap_local.py`, `live_smoke.py` |
+| `infra/` | Terraform: `shared/` (per account), `stack/` + `envs/<env>.tfvars` (dev/staging/prod), modules ([infra/README.md](infra/README.md)) |
+| `scripts/` | `deploy_ecs.sh` (CI deploy: snapshot, migrate, canary), `e2e_check.py` (staging gate), `rds_restore_drill.sh`, `check_tfvars.sh`, `bootstrap_local.py`, `live_smoke.py` |
 | `tests/` | `unit/`, `integration/` (real Postgres + moto), `contract/` (OpenAPI snapshot) |
 | `doc/` | [Engineering journal](doc/engineering-journal.md) and on-call [runbooks](doc/runbooks/README.md) |
 

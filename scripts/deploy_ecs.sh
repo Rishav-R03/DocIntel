@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Register new task-definition revisions with IMAGE, run migrations as a one-off task using the
-# new revision, then roll both services and wait for them to stabilise.
+# Deploy IMAGE to one environment:
+#   1. register new task-definition revisions (only the `app` container's image changes; sidecars
+#      such as the OTel collector are kept as Terraform defined them);
+#   2. if DB_INSTANCE_ID is set (staging/prod): snapshot RDS, so a bad migration is a restore, not
+#      a rebuild; keep the newest KEEP_SNAPSHOTS pre-migration snapshots;
+#   3. run migrations as a one-off task on the NEW revision;
+#   4. roll out api (CANARY: 10 % -> bake -> 100 %, alarm-guarded) and worker (rolling), and wait
+#      for each ECS service deployment to reach a terminal state. A rollback fails the job.
 #
 # Migrations run *before* the rollout, so they must stay backward compatible with the currently
 # running code for one release (expand/contract, implementation.md §8.2).
@@ -8,6 +14,10 @@ set -euo pipefail
 
 : "${IMAGE:?}" "${CLUSTER:?}" "${API_SERVICE:?}" "${WORKER_SERVICE:?}"
 : "${API_TASK_FAMILY:?}" "${WORKER_TASK_FAMILY:?}" "${SUBNETS:?}" "${SECURITY_GROUP:?}"
+DB_INSTANCE_ID=${DB_INSTANCE_ID:-}
+GIT_SHA=${GIT_SHA:-${IMAGE##*:}}
+KEEP_SNAPSHOTS=${KEEP_SNAPSHOTS:-5}
+DEPLOY_TIMEOUT_S=${DEPLOY_TIMEOUT_S:-2400} # canary bake 10 min + final bake 5 min + margin
 
 CONTAINER=app
 
@@ -23,12 +33,67 @@ register_revision() {
     --query taskDefinition.taskDefinitionArn --output text
 }
 
+snapshot_database() {
+  local id="${DB_INSTANCE_ID}-pre-migrate-${GIT_SHA:0:12}"
+  if aws rds describe-db-snapshots --db-snapshot-identifier "$id" >/dev/null 2>&1; then
+    echo "snapshot $id already exists (redeploy of the same commit)"
+  else
+    aws rds create-db-snapshot --db-instance-identifier "$DB_INSTANCE_ID" \
+      --db-snapshot-identifier "$id" --tags "Key=purpose,Value=pre-migration" "Key=git_sha,Value=$GIT_SHA" >/dev/null
+    echo "waiting for snapshot $id"
+    aws rds wait db-snapshot-available --db-snapshot-identifier "$id"
+  fi
+  # Prune: newest KEEP_SNAPSHOTS pre-migration snapshots stay (PITR covers everything else).
+  aws rds describe-db-snapshots --db-instance-identifier "$DB_INSTANCE_ID" --snapshot-type manual \
+    --query "reverse(sort_by(DBSnapshots[?starts_with(DBSnapshotIdentifier, '${DB_INSTANCE_ID}-pre-migrate-')], &SnapshotCreateTime))[${KEEP_SNAPSHOTS}:].DBSnapshotIdentifier" \
+    --output text | tr '\t' '\n' | while read -r old; do
+      [[ -n "$old" && "$old" != "None" ]] || continue
+      echo "pruning old snapshot $old"
+      aws rds delete-db-snapshot --db-snapshot-identifier "$old" >/dev/null
+    done
+}
+
+# Wait for the service deployment created after $2 (epoch seconds) to finish.
+wait_for_deployment() {
+  local service=$1 started=$2 deadline=$(( $(date +%s) + DEPLOY_TIMEOUT_S )) arn="" status="" last=""
+  while (( $(date +%s) < deadline )); do
+    if [[ -z "$arn" ]]; then
+      arn=$(aws ecs list-service-deployments --cluster "$CLUSTER" --service "$service" \
+        --created-at "after=${started}" --query 'serviceDeployments[0].serviceDeploymentArn' --output text)
+      [[ "$arn" == "None" ]] && arn=""
+    fi
+    if [[ -n "$arn" ]]; then
+      status=$(aws ecs describe-service-deployments --service-deployment-arns "$arn" \
+        --query 'serviceDeployments[0].status' --output text)
+      [[ "$status" != "$last" ]] && echo "$service: $status" && last=$status
+      case "$status" in
+        SUCCESSFUL) return 0 ;;
+        ROLLBACK_SUCCESSFUL | ROLLBACK_FAILED | STOPPED)
+          aws ecs describe-service-deployments --service-deployment-arns "$arn" \
+            --query 'serviceDeployments[0].{status:status,reason:statusReason,alarms:alarms,breaker:deploymentCircuitBreaker}' \
+            --output json
+          echo "::error::$service deployment ended in $status: the previous revision is serving"
+          return 1 ;;
+      esac
+    fi
+    sleep 15
+  done
+  echo "::error::$service deployment did not finish within ${DEPLOY_TIMEOUT_S}s (last status: ${status:-unknown})"
+  return 1
+}
+
 echo "::group::Register task definitions"
 api_td=$(register_revision "$API_TASK_FAMILY")
 worker_td=$(register_revision "$WORKER_TASK_FAMILY")
 echo "api=$api_td"
 echo "worker=$worker_td"
 echo "::endgroup::"
+
+if [[ -n "$DB_INSTANCE_ID" ]]; then
+  echo "::group::Snapshot database before migrations"
+  snapshot_database
+  echo "::endgroup::"
+fi
 
 echo "::group::Run database migrations"
 task_arn=$(aws ecs run-task \
@@ -52,8 +117,13 @@ fi
 echo "::endgroup::"
 
 echo "::group::Roll out services"
+started=$(date +%s)
 aws ecs update-service --cluster "$CLUSTER" --service "$API_SERVICE" --task-definition "$api_td" >/dev/null
 aws ecs update-service --cluster "$CLUSTER" --service "$WORKER_SERVICE" --task-definition "$worker_td" >/dev/null
-aws ecs wait services-stable --cluster "$CLUSTER" --services "$API_SERVICE" "$WORKER_SERVICE"
+# Both deployments run concurrently; wait for each. The worker usually finishes first.
+failed=0
+wait_for_deployment "$WORKER_SERVICE" "$started" || failed=1
+wait_for_deployment "$API_SERVICE" "$started" || failed=1
 echo "::endgroup::"
+if (( failed )); then exit 1; fi
 echo "deployed $IMAGE"

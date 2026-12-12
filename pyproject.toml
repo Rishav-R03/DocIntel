@@ -17,6 +17,14 @@ dependencies = [
     "pypdf>=5.1.0",
     "pillow>=11.0.0",
     "google-genai>=3.1.0",
+    # Tracing (Phase 7). OTLP/HTTP, not gRPC: no grpcio wheel (~10 MB) in the image.
+    "opentelemetry-api>=1.30.0",
+    "opentelemetry-sdk>=1.30.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30.0",
+    "opentelemetry-instrumentation-fastapi>=0.51b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.51b0",
+    # No HTTP-client instrumentation: google-genai uses `httpx2`, which no OTel package hooks;
+    # the pipeline's own generate_content span covers each Gemini call (docintel.tracing).
 ]
 
 [dependency-groups]

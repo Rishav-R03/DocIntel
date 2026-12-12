@@ -18,6 +18,10 @@ x-app-env: &app-env
   DOCINTEL_SQS_AUDIT_REPLAY_URL: http://moto:5000/123456789012/docintel-local-audit-replay
   AWS_ACCESS_KEY_ID: test
   AWS_SECRET_ACCESS_KEY: test
+  # Tracing is opt-in locally (see the `jaeger` service):
+  #   DOCINTEL_TRACING_ENABLED=true docker compose --profile tracing up -d
+  DOCINTEL_TRACING_ENABLED: ${DOCINTEL_TRACING_ENABLED:-false}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 
 services:
   postgres:
@@ -75,6 +79,13 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       bootstrap: { condition: service_completed_successfully }
+
+  # Local stand-in for the ADOT collector + X-Ray: receives OTLP on 4318, UI on
+  # http://localhost:16686. In-memory: traces vanish on restart.
+  jaeger:
+    profiles: [tracing]
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686"]
 
   test:
     profiles: [test]

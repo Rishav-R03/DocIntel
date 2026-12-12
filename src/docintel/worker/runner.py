@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from docintel.tracing import mark_error, queue_name, sqs_process_span
 from docintel.worker.handler import MessageHandler, RetryLaterError
 
 log = structlog.get_logger(__name__)
@@ -36,6 +37,7 @@ class Worker:
     ) -> None:
         self._sqs = sqs
         self._queue_url = queue_url
+        self._queue_name = queue_name(queue_url)
         self._handler = handler
         self._concurrency = concurrency
         self._wait_time_s = wait_time_s
@@ -101,11 +103,17 @@ class Worker:
 
     async def _process(self, message: Mapping[str, Any]) -> None:
         attributes = message.get("MessageAttributes", {})
-        with structlog.contextvars.bound_contextvars(
-            message_id=message.get("MessageId"),
-            receive_count=message.get("Attributes", {}).get("ApproximateReceiveCount"),
-            request_id=attributes.get("request_id", {}).get("StringValue"),
+        receive_count = message.get("Attributes", {}).get("ApproximateReceiveCount")
+        with (
+            # Continues the submitting request's trace; opened first so log lines below carry it.
+            sqs_process_span(self._queue_name, message) as span,
+            structlog.contextvars.bound_contextvars(
+                message_id=message.get("MessageId"),
+                receive_count=receive_count,
+                request_id=attributes.get("request_id", {}).get("StringValue"),
+            ),
         ):
+            span.set_attribute("messaging.aws_sqs.receive_count", int(receive_count or 1))
             heartbeat = asyncio.create_task(self._keep_invisible(message["ReceiptHandle"]))
             try:
                 await self._handler.handle(message)
@@ -116,12 +124,14 @@ class Worker:
                 # Bring the redelivery forward (or push it back) instead of waiting out the full
                 # visibility timeout: this is the backoff between async attempts.
                 log.info("message_retry_scheduled", delay_s=retry.delay_s, reason=str(retry))
+                span.add_event("retry_scheduled", {"delay_s": retry.delay_s, "reason": str(retry)})
                 await self._set_visibility(message["ReceiptHandle"], retry.delay_s)
             except asyncio.CancelledError:
                 log.warning("message_processing_cancelled")
                 raise
-            except Exception:
+            except Exception as exc:
                 log.exception("message_processing_failed")
+                mark_error(span, exc)
             finally:
                 heartbeat.cancel()
 

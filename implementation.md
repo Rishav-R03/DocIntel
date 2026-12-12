@@ -39,6 +39,11 @@ Changes made during implementation. The sections below keep the original plan; w
 | 2026-12-11 | 6 | `Idempotency-Key` async-only, per client, verified against document hash + schema (409 on mismatch); migration 0003 | Sync has no job to return; wrong replay is worse than an error |
 | 2026-12-11 | 6 | Task 6.4 (OpenTelemetry) deferred to Phase 7 | `request_id`/`job_id` correlation + event timeline suffice for one service; avoids ~6 dependencies now |
 | 2026-12-11 | 6 | Actions pinned to SHAs + Dependabot; alarms on 5xx **rate**, jobs DLQ and breaker → SNS | Mutable tags; count thresholds page on noise |
+| 2026-12-12 | 7 | One Terraform root (`infra/stack`) for all envs + `envs/<env>.tfvars`; `infra/shared` for ECR/OIDC | Staging/prod identical by construction |
+| 2026-12-12 | 7 | **ECS-native CANARY** deployments (was CodeDeploy blue/green) | Native since 2025: no CodeDeploy resources, same `update-service` pipeline |
+| 2026-12-12 | 7 | Autoscaling via metric math per running task (was predefined ALB metric + backlog Lambda) | ALB metric is bound to one target group; target tracking accepts math directly |
+| 2026-12-12 | 7 | Tracing: OTLP/HTTP → ADOT sidecar → X-Ray; no HTTP-client instrumentation | google-genai uses `httpx2`; per-attempt spans cover Gemini |
+| 2026-12-12 | 7 | Written and validated, **not applied** (no AWS account); drills pending | Product owner decision: no cloud spend yet |
 
 ---
 ## Table of Contents

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from docintel.settings import Settings
+from docintel.tracing import instrument_engine
 
 
 def build_url(settings: Settings) -> URL:
@@ -51,9 +52,11 @@ def create_engine(settings: Settings, *, role: str, **engine_kwargs: Any) -> Asy
         engine_kwargs.setdefault("max_overflow", settings.db_max_overflow)
         engine_kwargs.setdefault("pool_pre_ping", True)
         engine_kwargs.setdefault("pool_recycle", 1800)
-    return create_async_engine(
+    engine = create_async_engine(
         build_url(settings), connect_args=connect_args(settings, role), **engine_kwargs
     )
+    instrument_engine(engine)  # SQL spans; no-op unless tracing is enabled
+    return engine
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

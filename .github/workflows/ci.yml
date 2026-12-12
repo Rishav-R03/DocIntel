@@ -103,9 +103,21 @@ jobs:
         with:
           terraform_version: 1.11.4
       - run: terraform fmt -recursive -check infra
-      - name: validate envs
+      - name: validate roots
         run: |
-          for env in infra/envs/*/; do
-            terraform -chdir="$env" init -backend=false -input=false
-            terraform -chdir="$env" validate
+          for root in infra/shared infra/stack; do
+            terraform -chdir="$root" init -backend=false -input=false
+            terraform -chdir="$root" validate
           done
+      - name: every env's tfvars matches the stack's variables
+        run: sh scripts/check_tfvars.sh infra
+
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: actionlint (+ shellcheck of run blocks)
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+      - name: shellcheck scripts
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.10.0 scripts/*.sh

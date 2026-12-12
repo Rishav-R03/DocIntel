@@ -20,6 +20,7 @@ from docintel.maintenance.reaper import reaper_loop
 from docintel.messaging import AuditReplayQueue, JobQueue
 from docintel.persistence.db import create_engine, create_session_factory
 from docintel.settings import get_settings
+from docintel.tracing import configure_tracing, shutdown_tracing
 from docintel.worker.extraction_handler import ExtractionHandler
 from docintel.worker.replay_handler import AuditReplayHandler
 from docintel.worker.runner import Worker
@@ -39,6 +40,7 @@ def _install_signal_handlers(callback: Callable[[], None]) -> None:
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings)
+    configure_tracing(settings, component="worker")
     engine = create_engine(settings, role="worker")
     genai_client = (
         create_genai_client(settings.gemini_api_key.get_secret_value())
@@ -119,6 +121,7 @@ async def main() -> None:
         if genai_client is not None:
             await genai_client.aio.aclose()
         await engine.dispose()
+        shutdown_tracing()  # flush buffered spans before ECS's SIGKILL
 
 
 if __name__ == "__main__":

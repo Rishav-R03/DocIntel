@@ -25,6 +25,7 @@ htmlcov/
 *.tfplan
 crash.log
 backend.hcl
+*.backend.hcl
 
 # IDE / OS
 .idea/
